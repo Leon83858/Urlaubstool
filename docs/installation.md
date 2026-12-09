@@ -1,18 +1,18 @@
 # Installation, Datenübernahme, Sicherung und Rückweg
 
-Gilt für Version 2.0.0. Die Installer liegen im Projektordner unter `Installer/` (mit `SHA256SUMS.txt`). Beide sind nicht mit einem Entwicklerzertifikat signiert. Windows ist gebaut, aber noch nicht auf einem Windows-Rechner geprüft.
+Gilt für Version 2.0.1. Die Installer liegen im Projektordner unter `Installer/` (mit `SHA256SUMS.txt`). Beide sind nicht mit einem Entwicklerzertifikat signiert. Windows ist gebaut, aber noch nicht auf einem Windows-Rechner geprüft.
 
 ## Installation (macOS)
 
-1. `Urlaubstool_2.0.0_arm64.dmg` öffnen und „Urlaubstool“ in „Programme“ ziehen.
-2. Prüfsumme vergleichen (optional): `shasum -a 256 Urlaubstool_2.0.0_arm64.dmg` muss mit `SHA256SUMS.txt` übereinstimmen.
+1. `Urlaubstool_2.0.1_arm64.dmg` öffnen und „Urlaubstool“ in „Programme“ ziehen.
+2. Prüfsumme vergleichen (optional): `shasum -a 256 Urlaubstool_2.0.1_arm64.dmg` muss mit `SHA256SUMS.txt` übereinstimmen.
 3. Erster Start: Die App ist nicht signiert. Im Finder Rechtsklick auf „Urlaubstool“ → „Öffnen“ → „Öffnen“ bestätigen (oder Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“).
 4. Es wird keine .NET-Laufzeit benötigt. Die App arbeitet vollständig lokal und stellt keine Netzwerkverbindungen her.
 
 ## Installation (Windows 10/11, x64)
 
-1. `Urlaubstool_2.0.0_x64-setup.exe` ausführen. Installiert wird nur für den angemeldeten Benutzer; Administratorrechte sind nicht nötig.
-2. Prüfsumme (optional, PowerShell): `Get-FileHash Urlaubstool_2.0.0_x64-setup.exe` muss mit `SHA256SUMS.txt` übereinstimmen.
+1. `Urlaubstool_2.0.1_x64-setup.exe` ausführen. Installiert wird nur für den angemeldeten Benutzer; Administratorrechte sind nicht nötig.
+2. Prüfsumme (optional, PowerShell): `Get-FileHash Urlaubstool_2.0.1_x64-setup.exe` muss mit `SHA256SUMS.txt` übereinstimmen.
 3. Erster Start: Weil das Setup nicht signiert ist, warnt Windows SmartScreen. „Weitere Informationen“ → „Trotzdem ausführen“.
 4. Fehlt die WebView2-Laufzeit (auf Windows 10 selten), lädt das Setup sie von Microsoft nach; dafür ist einmalig Internet nötig.
 5. Daten liegen unter `%APPDATA%\de.leonpilger.urlaubstool\`, das Protokoll unter `%LOCALAPPDATA%\de.leonpilger.urlaubstool\logs\`; den genauen Ort zeigt „Diagnose“.

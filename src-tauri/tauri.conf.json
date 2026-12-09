@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Urlaubstool",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "identifier": "de.leonpilger.urlaubstool",
   "build": {
     "beforeDevCommand": "npm run dev",

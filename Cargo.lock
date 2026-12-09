@@ -4592,7 +4592,7 @@ dependencies = [
 
 [[package]]
 name = "urlaubstool-api"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -4606,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "urlaubstool-app"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "rfd",
@@ -4621,7 +4621,7 @@ dependencies = [
 
 [[package]]
 name = "urlaubstool-application"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "lopdf",
@@ -4634,7 +4634,7 @@ dependencies = [
 
 [[package]]
 name = "urlaubstool-domain"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "serde_json",
@@ -4642,7 +4642,7 @@ dependencies = [
 
 [[package]]
 name = "urlaubstool-holidays"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "urlaubstool-domain",
@@ -4650,7 +4650,7 @@ dependencies = [
 
 [[package]]
 name = "urlaubstool-migration"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "csv",
@@ -4663,7 +4663,7 @@ dependencies = [
 
 [[package]]
 name = "urlaubstool-storage"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "ical",

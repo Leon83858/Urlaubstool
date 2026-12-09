@@ -15,7 +15,7 @@ Urlaubstool ist eine lokale Desktop-App für Urlaubsplanung und Urlaubsanträge.
 
 ## Download und Installation
 
-Die Installer und Prüfsummen werden im [GitHub-Release v2.0.0](https://github.com/Leon83858/Urlaubstool/releases/tag/v2.0.0) bereitgestellt.
+Die Installer und Prüfsummen werden im [GitHub-Release v2.0.1](https://github.com/Leon83858/Urlaubstool/releases/tag/v2.0.1) bereitgestellt.
 
 - **macOS 11 oder neuer (Apple Silicon):** DMG öffnen und Urlaubstool in „Programme“ ziehen. Beim ersten Start im Finder rechtsklicken, „Öffnen“ wählen und nochmals bestätigen.
 - **Windows 10/11 x64:** Setup starten und bei der SmartScreen-Warnung „Weitere Informationen“ → „Trotzdem ausführen“ wählen. Die Installation erfolgt für den angemeldeten Benutzer.

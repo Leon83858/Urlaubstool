@@ -1,5 +1,13 @@
 # Patchnotes
 
+## 2.0.1 – 09.12.2026
+
+### Qualitätsupdate
+
+- Automatisierte Rust- und Frontend-Tests wurden für die Release-Vorbereitung ausgeführt.
+- GitHub Actions prüft künftig Formatierung, Tests, Clippy und das Frontend vor den nativen Builds.
+- Projekt-, Tauri- und Paketversionen wurden konsistent auf 2.0.1 gesetzt.
+
 ## 2.0.0 – 18.11.2026
 
 ### Neu entwickelt
