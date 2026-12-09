@@ -382,28 +382,26 @@ Schreibvorgang.
 
 ## Abgleich mit GitDiagram
 
-Die zuletzt geprüfte externe GitDiagram-Generierung stammt vom
-9. Dezember 2026, 13:38 Uhr (24 Komponenten, 27 Verbindungen; 20 mit
-Evidenz). Sie zeigt noch den Stand vor dieser Bereinigung und muss nach deren
-Veröffentlichung erneut generiert werden. Der Quellcode bleibt maßgeblich.
+Die externe GitDiagram-Generierung wurde nach Veröffentlichung dieses
+Architektur-Patches am 9. Dezember 2026 um 13:53 Uhr aktualisiert. Sie las
+37 Quelldateien und weist 27 Komponenten sowie 28 Verbindungen aus; für
+22 Verbindungen wird Evidenz angezeigt. Der Quellcode bleibt maßgeblich.
 Bekannte Unterschiede beziehungsweise Interpretationsgrenzen:
 
 | GitDiagram-Aussage/Abdeckung | Tatsächlicher Quellcode | Einordnung |
 |---|---|---|
-| Die generierte Grafik fasst API- und Storage-Verbindungen zusammen und weist Repository-Ports nicht vollständig aus. | API-Use-Cases greifen über `ApplicationRepository` auf Ports zu; `Database` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports. | Das versionierte Mermaid-Diagramm zeigt Ports, Implementierungen und Composition-Root-Verbindungen getrennt. Es gibt kein separates History-Repository. |
-| Der ICS-Knoten verweist noch auf `crates/holidays/src/school_ics.rs`. | Der Parser liegt nach dieser Bereinigung in `crates/storage/src/school_ics.rs` und implementiert `SchoolHolidayCalendarParser`. | Die derzeit angezeigte Kante ist bis zur Neugenerierung veraltet. Feiertagsregeln bleiben in `crates/holidays`; die Domain wertet Kalenderfakten aus. |
-| PDF-Metadaten und Dateispeicher sind in der Grafik nicht vollständig getrennt. | PDF-Bytes liegen im Dateisystem; `export_records` speichert Pfad, Zeit und optionalen Hash in SQLite. Der Renderer liegt in `crates/application`. | `docs/architecture.md` zeigt Dateiadapter, Repository-Port und Metadatentabelle separat. |
-| Das Lifecycle-Bild könnte Frontend-Statusregeln als maßgeblich erscheinen lassen. | Desktop-Statuswechsel gehen über den Tauri-Command zum Rust-Use-Case; die Browser-Vorschau kann Status nicht ändern. | UI-Aktionsfilter sind keine Vertrauensgrenze; Domain und Storage validieren Übergänge. |
+| Die generierte Grafik enthält jetzt `Repository ports[repository.rs]`, SQLite und die konkreten Storage-Komponenten, aber verdichtet einige konkrete Beziehungen. | API-Use-Cases greifen über Application-Ports zu; `Database` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports. | Das versionierte Mermaid-Diagramm zeigt Ports, Implementierungen und Composition-Root-Verbindungen getrennt. Es gibt kein separates History-Repository. |
+| Der ICS-Knoten verweist jetzt auf `crates/storage/src/school_ics.rs`; ein eigener Parser-Port ist nicht als separates Diagramm-Element dargestellt. | Der Parser implementiert `SchoolHolidayCalendarParser` aus `crates/application/src/calendar.rs`. Feiertagsregeln bleiben in `crates/holidays`; die Domain wertet Kalenderfakten aus. | Die Zuordnung zur Infrastructure stimmt. Die versionierte Mermaid-Quelle macht den Parser-Port und dessen Implementierung explizit. |
+| PDF-Dateispeicher und SQLite sind als Komponenten sichtbar; die Metadatentabelle `export_records` ist nicht als eigene Komponente aufgeführt. | PDF-Bytes liegen im Dateisystem; `export_records` speichert Pfad, Zeit und optionalen Hash in SQLite. Der Renderer liegt in `crates/application`. | `docs/architecture.md` zeigt Dateiadapter, Repository-Port und Metadatentabelle separat. |
+| Die Grafik stellt Frontend-History und Rust-Statusregeln dar, differenziert den Browsermodus aber nicht als eigenen Datenfluss. | Desktop-Statuswechsel gehen über den Tauri-Command zum Rust-Use-Case; die Browser-Vorschau kann Status nicht ändern. | UI-Aktionsfilter sind keine Vertrauensgrenze; Domain und Storage validieren Übergänge. |
 
 `docs/architecture.md` enthält die versionierte Mermaid-Quelle für die
 Architekturübersicht. GitDiagram speichert seine generierte Darstellung
-extern und aktualisiert sie nicht automatisch bei einem Git-Push. Zum
-Aktualisieren nach einem Push die Repository-Seite
-<https://gitdiagram.com/leon83858/urlaubstool> öffnen, **Regenerate** wählen
-und warten, bis **Diagram ready** erscheint. Generierungszeit, Komponenten-
-und Verbindungszahl anschließend gegen den Quellcode prüfen. Die automatisch
-erzeugte Darstellung ist ergänzend; sie ersetzt weder die versionierte
-Mermaid-Quelle noch diese Ist-Dokumentation.
+extern und aktualisiert sie nicht automatisch bei einem Git-Push. Die aktuelle
+externe Darstellung wurde nach dem Push manuell regeneriert und auf
+Komponenten, Pfade und Verbindungen geprüft. Die automatisch erzeugte
+Darstellung ist ergänzend; sie ersetzt weder die versionierte Mermaid-Quelle
+noch diese Ist-Dokumentation.
 
 ## Testabdeckung und Qualitätssicherung
 
