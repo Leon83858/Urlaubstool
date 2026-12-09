@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 pub use urlaubstool_application::CalendarDayOutput;
 use urlaubstool_application::{
     approved_half_units, calculate_vacation, calendar_year as application_calendar_year,
-    ensure_approval_within_entitlement, prepare_request_pdf, ApprovalExceedsEntitlement,
-    DraftRequest, PdfError, PdfPersonalDetails, PdfRequestData, RequestRepository, RequestStatus,
-    SchoolBreakRecord, SchoolHolidayImport, StoredRequest, StudentCalendar, UserSettings,
-    VacationCalculationInput,
+    ensure_approval_within_entitlement, prepare_request_pdf, validate_status_transition,
+    ApplicationRepository, ApprovalExceedsEntitlement, DraftRequest, ExportRecord, PdfError,
+    PdfPersonalDetails, PdfRequestData, RequestStatus, SchoolBreakRecord, SchoolHolidayImport,
+    StoredRequest, StudentCalendar, UserSettings, VacationCalculationInput,
 };
 use urlaubstool_holidays::{parse_kmk_ics, GermanState};
 
@@ -28,7 +28,6 @@ pub const PUBLIC_HOLIDAY_SOURCE: &str = "Gesetzliche Feiertage: im Programm bere
 
 /// Größte zulässige ICS-Datei; KMK-Kalender eines Landes sind wenige Kilobyte groß.
 pub const MAX_ICS_BYTES: usize = 2 * 1024 * 1024;
-use urlaubstool_storage::{Database, StorageError};
 
 /// Kürzel und Anzeigenamen der 16 Bundesländer.
 pub const FEDERAL_STATES: [(&str, &str); 16] = [
@@ -54,8 +53,8 @@ pub const FEDERAL_STATES: [(&str, &str); 16] = [
 pub enum ApiError {
     #[error("{0}")]
     Invalid(String),
-    #[error(transparent)]
-    Storage(#[from] StorageError),
+    #[error("Der Zugriff auf gespeicherte Daten ist fehlgeschlagen: {0}")]
+    Repository(String),
     #[error(transparent)]
     Approval(#[from] ApprovalExceedsEntitlement),
     #[error(transparent)]
@@ -64,6 +63,14 @@ pub enum ApiError {
 
 fn invalid(message: &str) -> ApiError {
     ApiError::Invalid(message.to_owned())
+}
+
+fn repository_error(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Repository(error.to_string())
+}
+
+fn repository_result<T>(result: Result<T, impl std::fmt::Display>) -> Result<T, ApiError> {
+    result.map_err(repository_error)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,9 +246,11 @@ fn parse_status_label(label: &str) -> Option<RequestStatus> {
         .find(|status| status.label() == label || status.as_str() == label)
 }
 
-fn request_dto(database: &Database, request: &StoredRequest) -> Result<RequestDto, ApiError> {
-    let status_events = database
-        .load_status_events(&request.request_id)?
+fn request_dto(
+    database: &impl ApplicationRepository,
+    request: &StoredRequest,
+) -> Result<RequestDto, ApiError> {
+    let status_events = repository_result(database.load_status_events(&request.request_id))?
         .into_iter()
         .map(|event| StatusEventDto {
             status: event.new_status.label().to_owned(),
@@ -252,7 +261,7 @@ fn request_dto(database: &Database, request: &StoredRequest) -> Result<RequestDt
             rejection_reason: event.rejection_reason,
         })
         .collect();
-    let last_export = database.load_exports(&request.request_id)?.pop();
+    let last_export = repository_result(database.load_exports(&request.request_id))?.pop();
     Ok(RequestDto {
         id: request.request_id.clone(),
         start_date: request.start_date.to_string(),
@@ -275,21 +284,26 @@ fn request_dto(database: &Database, request: &StoredRequest) -> Result<RequestDt
     })
 }
 
-fn find_request(database: &Database, request_id: &str) -> Result<RequestDto, ApiError> {
-    let requests = database.load_requests(true)?;
+fn find_request(
+    database: &impl ApplicationRepository,
+    request_id: &str,
+) -> Result<RequestDto, ApiError> {
+    let requests = repository_result(database.load_requests(true))?;
     let request = requests
         .iter()
         .find(|request| request.request_id == request_id)
-        .ok_or_else(|| StorageError::RequestNotFound(request_id.to_owned()))?;
+        .ok_or_else(|| invalid(&format!("Der Antrag {request_id:?} wurde nicht gefunden.")))?;
     request_dto(database, request)
 }
 
 /// Einstellungen und alle Anträge, gelöschte getrennt (REQ-DATA-002).
-pub fn load_state(database: &Database) -> Result<StateDto, ApiError> {
-    let settings = database.load_settings()?.as_ref().map(settings_dto);
+pub fn load_state(database: &impl ApplicationRepository) -> Result<StateDto, ApiError> {
+    let settings = repository_result(database.load_settings())?
+        .as_ref()
+        .map(settings_dto);
     let mut requests = Vec::new();
     let mut deleted_requests = Vec::new();
-    for request in database.load_requests(true)? {
+    for request in repository_result(database.load_requests(true))? {
         let dto = request_dto(database, &request)?;
         if request.status == RequestStatus::Deleted {
             deleted_requests.push(dto);
@@ -306,13 +320,13 @@ pub fn load_state(database: &Database) -> Result<StateDto, ApiError> {
 }
 
 /// Datenstand der Feiertage und Schulferien für das eingestellte Bundesland.
-pub fn calendar_status(database: &Database) -> Result<CalendarStatusDto, ApiError> {
-    let state_code = database
-        .load_settings()?
+pub fn calendar_status(
+    database: &impl ApplicationRepository,
+) -> Result<CalendarStatusDto, ApiError> {
+    let state_code = repository_result(database.load_settings())?
         .and_then(|settings| settings.federal_state_code);
     let school_holidays = match state_code {
-        Some(code) => database
-            .load_school_holidays(&code)?
+        Some(code) => repository_result(database.load_school_holidays(&code))?
             .map(|import| school_holiday_status(&code, &import)),
         None => None,
     };
@@ -343,16 +357,16 @@ fn school_holiday_status(code: &str, import: &SchoolHolidayImport) -> SchoolHoli
 
 /// Berufsschule aus den Einstellungen und importierte Ferien des Bundeslands.
 pub fn student_calendar(
-    database: &Database,
+    database: &impl ApplicationRepository,
     state_code: &str,
 ) -> Result<StudentCalendar, ApiError> {
-    let settings = database.load_settings()?.unwrap_or_default();
+    let settings = repository_result(database.load_settings())?.unwrap_or_default();
     // Akzeptiert Kürzel („NW“, Alt-Kürzel „NRW“) und den Landesnamen der Oberfläche.
     let code = match state_code {
         "NRW" => "NW",
         other => self::state_code(other).unwrap_or(other),
     };
-    let school_breaks = database.load_school_holidays(code)?.map(|import| {
+    let school_breaks = repository_result(database.load_school_holidays(code))?.map(|import| {
         import
             .breaks
             .iter()
@@ -367,14 +381,16 @@ pub fn student_calendar(
 }
 
 /// Kalenderfakten eines Jahres aus den gespeicherten Einstellungen (REQ-UI-006).
-pub fn calendar_year(database: &Database, year: i32) -> Result<Vec<CalendarDayOutput>, ApiError> {
+pub fn calendar_year(
+    database: &impl ApplicationRepository,
+    year: i32,
+) -> Result<Vec<CalendarDayOutput>, ApiError> {
     if !(1900..=2200).contains(&year) {
         return Err(invalid(
             "Das Kalenderjahr liegt außerhalb des unterstützten Bereichs.",
         ));
     }
-    let settings = database
-        .load_settings()?
+    let settings = repository_result(database.load_settings())?
         .ok_or_else(|| invalid("Bitte zuerst die Einstellungen speichern."))?;
     let state = settings
         .federal_state_code
@@ -424,13 +440,14 @@ pub struct YearSummaryDto {
     pub requests: Vec<YearRequestDto>,
 }
 
-pub fn year_summary(database: &Database, year: i32) -> Result<YearSummaryDto, ApiError> {
-    let entitlement_half_units = database
-        .load_settings()?
+pub fn year_summary(
+    database: &impl ApplicationRepository,
+    year: i32,
+) -> Result<YearSummaryDto, ApiError> {
+    let entitlement_half_units = repository_result(database.load_settings())?
         .map(|settings| settings.annual_entitlement_half_units)
         .unwrap_or(0);
-    let mut stored: Vec<StoredRequest> = database
-        .load_requests(false)?
+    let mut stored: Vec<StoredRequest> = repository_result(database.load_requests(false))?
         .into_iter()
         .filter(|request| {
             request.status != RequestStatus::Deleted && request.start_date.year() == year
@@ -475,7 +492,7 @@ pub fn year_summary(database: &Database, year: i32) -> Result<YearSummaryDto, Ap
 }
 
 pub fn import_school_holidays(
-    database: &mut Database,
+    database: &mut impl ApplicationRepository,
     contents: &[u8],
     file_name: &str,
     now: DateTime<Utc>,
@@ -485,8 +502,7 @@ pub fn import_school_holidays(
             "Die Datei ist zu groß für einen Ferienkalender (höchstens 2 MB).",
         ));
     }
-    let settings = database
-        .load_settings()?
+    let settings = repository_result(database.load_settings())?
         .ok_or_else(|| invalid("Bitte zuerst die Einstellungen mit Bundesland speichern."))?;
     let code = settings
         .federal_state_code
@@ -514,29 +530,34 @@ pub fn import_school_holidays(
         .and_then(|name| name.to_str())
         .unwrap_or("Ferienkalender.ics")
         .to_owned();
-    database.replace_school_holidays(&SchoolHolidayImport {
-        state_code: code,
-        source_url: calendar.source_url.clone(),
-        file_name,
-        imported_at_utc: now,
-        latest_event_stamp_utc: calendar.latest_event_stamp_utc,
-        content_sha256,
-        breaks: calendar
-            .breaks()
-            .iter()
-            .map(|item| SchoolBreakRecord {
-                start_date: item.start_date,
-                end_date_exclusive: item.end_date_exclusive,
-                summary: item.summary.clone(),
-            })
-            .collect(),
-    })?;
+    repository_result(
+        database.replace_school_holidays(&SchoolHolidayImport {
+            state_code: code,
+            source_url: calendar.source_url.clone(),
+            file_name,
+            imported_at_utc: now,
+            latest_event_stamp_utc: calendar.latest_event_stamp_utc,
+            content_sha256,
+            breaks: calendar
+                .breaks()
+                .iter()
+                .map(|item| SchoolBreakRecord {
+                    start_date: item.start_date,
+                    end_date_exclusive: item.end_date_exclusive,
+                    summary: item.summary.clone(),
+                })
+                .collect(),
+        }),
+    )?;
     calendar_status(database)
 }
 
 /// Speichert die in der Oberfläche bearbeitbaren Einstellungen. Felder, die die
 /// Oberfläche noch nicht kennt (z. B. Berufsschule, Exportpfad), bleiben erhalten.
-pub fn save_settings(database: &Database, input: SettingsDto) -> Result<SettingsDto, ApiError> {
+pub fn save_settings(
+    database: &impl ApplicationRepository,
+    input: SettingsDto,
+) -> Result<SettingsDto, ApiError> {
     if input.annual_entitlement_half_units == 0 {
         return Err(invalid(
             "Der Jahresurlaub muss größer als 0 und in halben Tagen angegeben sein.",
@@ -563,7 +584,7 @@ pub fn save_settings(database: &Database, input: SettingsDto) -> Result<Settings
         })?;
     let code = state_code(&input.federal_state)
         .ok_or_else(|| invalid("Bitte ein Bundesland auswählen."))?;
-    let mut settings = database.load_settings()?.unwrap_or_default();
+    let mut settings = repository_result(database.load_settings())?.unwrap_or_default();
     settings.first_name = input.first_name.trim().to_owned();
     settings.last_name = input.last_name.trim().to_owned();
     settings.address = optional_text(&input.address);
@@ -580,13 +601,13 @@ pub fn save_settings(database: &Database, input: SettingsDto) -> Result<Settings
     settings.include_optional_holidays = input.include_optional_holidays;
     settings.student_mode = input.student_mode;
     settings.vocational_school_week = vocational_school_week;
-    database.save_settings(&settings)?;
+    repository_result(database.save_settings(&settings))?;
     Ok(settings_dto(&settings))
 }
 
 /// Berechnet den Antrag mit den gespeicherten Einstellungen neu und legt ihn an.
 pub fn create_request(
-    database: &mut Database,
+    database: &mut impl ApplicationRepository,
     input: CreateRequestInput,
     now: DateTime<Utc>,
 ) -> Result<RequestDto, ApiError> {
@@ -597,8 +618,7 @@ pub fn create_request(
         Some("") => return Err(invalid("Der Exportpfad ist leer.")),
         other => other.map(str::to_owned),
     };
-    let settings = database
-        .load_settings()?
+    let settings = repository_result(database.load_settings())?
         .ok_or_else(|| invalid("Bitte zuerst die Einstellungen speichern."))?;
     let federal_state = settings
         .federal_state_code
@@ -614,7 +634,7 @@ pub fn create_request(
         .iter()
         .map(|date| parse(date, "Ungültiges AZA-Datum."))
         .collect::<Result<Vec<_>, _>>()?;
-    let stored = database.load_requests(false)?;
+    let stored = repository_result(database.load_requests(false))?;
     let already_approved = u32::try_from(approved_half_units(&stored, start_date.year(), None))
         .map_err(|_| invalid("Die Summe der genehmigten Tage ist ungültig."))?;
     let calculation = calculate_vacation(VacationCalculationInput {
@@ -647,7 +667,7 @@ pub fn create_request(
             "Die Berechnung mit den gespeicherten Einstellungen weicht von der Vorschau ab. Bitte Einstellungen speichern und den Antrag erneut prüfen.",
         ));
     }
-    database.create_draft(&DraftRequest {
+    let draft = DraftRequest {
         request_id: input.request_id.clone(),
         start_date,
         end_date,
@@ -656,16 +676,19 @@ pub fn create_request(
         requested_half_units: calculation.requested_half_units,
         created_at_utc: now,
         aza_dates,
-    })?;
-    if let Some(path) = export_path {
-        database.record_export(&input.request_id, Path::new(&path), None, now)?;
-    }
+    };
+    let export = export_path.map(|path| ExportRecord {
+        file_path: Path::new(&path).to_path_buf(),
+        content_sha256: None,
+        exported_at_utc: now,
+    });
+    repository_result(database.create_draft_with_export(&draft, export.as_ref()))?;
     find_request(database, &input.request_id)
 }
 
 /// Statuswechsel aus der Historie. „Exportiert“ entsteht nur durch einen Export.
 pub fn change_request_status(
-    database: &mut Database,
+    database: &mut impl ApplicationRepository,
     request_id: &str,
     status_label: &str,
     rejection_reason: Option<&str>,
@@ -673,11 +696,26 @@ pub fn change_request_status(
 ) -> Result<RequestDto, ApiError> {
     let status = parse_status_label(status_label)
         .ok_or_else(|| ApiError::Invalid(format!("Unbekannter Status „{status_label}“.")))?;
-    let requests = database.load_requests(true)?;
+    let requests = repository_result(database.load_requests(true))?;
     let candidate = requests
         .iter()
         .find(|request| request.request_id == request_id)
-        .ok_or_else(|| StorageError::RequestNotFound(request_id.to_owned()))?;
+        .ok_or_else(|| invalid(&format!("Der Antrag {request_id:?} wurde nicht gefunden.")))?;
+    let events = repository_result(database.load_status_events(request_id))?;
+    let previous_status = if matches!(
+        candidate.status,
+        RequestStatus::Archived | RequestStatus::Deleted
+    ) {
+        events
+            .iter()
+            .rev()
+            .find(|event| event.new_status == candidate.status)
+            .and_then(|event| event.previous_status)
+    } else {
+        None
+    };
+    validate_status_transition(candidate.status, previous_status, status, rejection_reason)
+        .map_err(|error| invalid(&error.to_string()))?;
     if status == RequestStatus::Exported && candidate.status != RequestStatus::Deleted {
         return Err(invalid(
             "Der Status „Exportiert“ entsteht nur durch einen PDF-Export.",
@@ -689,8 +727,7 @@ pub fn change_request_status(
         ));
     }
     if status == RequestStatus::Approved {
-        let settings = database
-            .load_settings()?
+        let settings = repository_result(database.load_settings())?
             .ok_or_else(|| invalid("Bitte zuerst die Einstellungen speichern."))?;
         ensure_approval_within_entitlement(
             &requests,
@@ -698,7 +735,7 @@ pub fn change_request_status(
             settings.annual_entitlement_half_units,
         )?;
     }
-    database.change_status(request_id, status, now, rejection_reason)?;
+    repository_result(database.change_status(request_id, status, now, rejection_reason))?;
     find_request(database, request_id)
 }
 
@@ -707,11 +744,10 @@ pub fn change_request_status(
 /// Ferien und die Summe der bereits genehmigten Tage des Antragsjahres. Von der
 /// Oberfläche werden nur Zeitraum, Halbtage und AZA-Tage übernommen.
 pub fn apply_stored_context(
-    database: &Database,
+    database: &impl ApplicationRepository,
     input: &mut VacationCalculationInput,
 ) -> Result<(), ApiError> {
-    let settings = database
-        .load_settings()?
+    let settings = repository_result(database.load_settings())?
         .ok_or_else(|| invalid("Bitte zuerst die Einstellungen speichern."))?;
     let state_code = settings
         .federal_state_code
@@ -720,7 +756,7 @@ pub fn apply_stored_context(
     let year = NaiveDate::parse_from_str(&input.start_date, "%Y-%m-%d")
         .map_err(|_| invalid("Ungültiges Startdatum."))?
         .year();
-    let stored = database.load_requests(false)?;
+    let stored = repository_result(database.load_requests(false))?;
     input.already_approved_half_units = u32::try_from(approved_half_units(&stored, year, None))
         .map_err(|_| invalid("Die Summe der genehmigten Tage ist ungültig."))?;
     input.workdays = workdays_from_mask(settings.workday_mask);
@@ -732,7 +768,7 @@ pub fn apply_stored_context(
 }
 
 fn calculation_input(
-    database: &Database,
+    database: &impl ApplicationRepository,
     settings: &UserSettings,
     request: &StoredRequest,
     already_approved_half_units: u32,
@@ -765,18 +801,17 @@ fn calculation_input(
 /// Verbrauch vom gespeicherten Wert ab, wird kein PDF erstellt, damit das
 /// Formular nie andere Werte zeigt als die Historie.
 pub fn prepare_stored_request_pdf(
-    database: &Database,
+    database: &impl ApplicationRepository,
     request_id: &str,
     application_date: NaiveDate,
 ) -> Result<PdfRequestData, ApiError> {
-    let settings = database
-        .load_settings()?
+    let settings = repository_result(database.load_settings())?
         .ok_or_else(|| invalid("Bitte zuerst die Einstellungen speichern."))?;
-    let requests = database.load_requests(true)?;
+    let requests = repository_result(database.load_requests(true))?;
     let request = requests
         .iter()
         .find(|request| request.request_id == request_id)
-        .ok_or_else(|| StorageError::RequestNotFound(request_id.to_owned()))?;
+        .ok_or_else(|| invalid(&format!("Der Antrag {request_id:?} wurde nicht gefunden.")))?;
     if request.status == RequestStatus::Deleted {
         return Err(invalid(
             "Ein gelöschter Antrag kann nicht exportiert werden. Bitte zuerst wiederherstellen.",
@@ -817,29 +852,32 @@ pub fn prepare_stored_request_pdf(
 
 /// Hält eine geschriebene PDF-Datei für einen gespeicherten Antrag fest.
 pub fn record_request_export(
-    database: &mut Database,
+    database: &mut impl ApplicationRepository,
     request_id: &str,
     file_path: &Path,
     now: DateTime<Utc>,
 ) -> Result<RequestDto, ApiError> {
-    database.record_export(request_id, file_path, None, now)?;
+    repository_result(database.record_export(request_id, file_path, None, now))?;
     find_request(database, request_id)
 }
 
 /// Schreibt eine vollständige Sicherung in eine neue Datei (REQ-DATA-004).
-pub fn backup_database(database: &Database, destination: &Path) -> Result<(), ApiError> {
-    database.backup_to_new(destination)?;
+pub fn backup_database(
+    database: &impl ApplicationRepository,
+    destination: &Path,
+) -> Result<(), ApiError> {
+    repository_result(database.backup_to_new(destination))?;
     Ok(())
 }
 
 /// Ersetzt alle Daten durch eine Sicherung; der vorherige Stand wird vorher nach
 /// `safety_backup` gesichert (REQ-DATA-004).
 pub fn restore_database(
-    database: &mut Database,
+    database: &mut impl ApplicationRepository,
     backup: &Path,
     safety_backup: &Path,
 ) -> Result<StateDto, ApiError> {
-    database.restore_from_backup(backup, safety_backup)?;
+    repository_result(database.restore_from_backup(backup, safety_backup))?;
     load_state(database)
 }
 
@@ -996,7 +1034,7 @@ pub fn reconcile_import(
 /// Bei ungeklärter Abweichung wird der Stand vor dem Import zurückgeholt und der
 /// Import als Fehler gemeldet (REQ-MIG-004, REQ-MIG-005).
 fn reject_unreconciled_import(
-    database: &mut Database,
+    database: &mut impl ApplicationRepository,
     reconciliation: &ReconciliationDto,
     database_backup: &Path,
     safety_backup: &Path,
@@ -1004,7 +1042,7 @@ fn reject_unreconciled_import(
     if reconciliation.differences.is_empty() {
         return Ok(());
     }
-    database.restore_from_backup(database_backup, safety_backup)?;
+    repository_result(database.restore_from_backup(database_backup, safety_backup))?;
     Err(ApiError::Invalid(format!(
         "Der Abgleich nach dem Import hat Abweichungen gefunden; die Datenbank wurde auf den Stand vor dem Import zurückgesetzt. {}",
         reconciliation.differences.join(" ")
@@ -1147,14 +1185,14 @@ pub fn migration_report(result: &MigrationResultDto, created_at: DateTime<Utc>) 
 }
 
 pub fn preview_legacy_file(
-    database: &Database,
+    database: &impl ApplicationRepository,
     path: &Path,
 ) -> Result<MigrationPreviewDto, ApiError> {
     let preview = migration_preview(path)?;
     let replaces_settings = matches!(
         preview.format,
         urlaubstool_migration::LegacyFormat::SettingsJson { .. }
-    ) && database.load_settings()?.is_some();
+    ) && repository_result(database.load_settings())?.is_some();
     Ok(MigrationPreviewDto {
         file_name: file_name_of(path),
         format: format_label(&preview.format),
@@ -1184,7 +1222,7 @@ pub fn preview_legacy_file(
 /// unverändert zur gezeigten Vorschau sein; vorher werden die Quelldatei und die
 /// Datenbank in `backup_directory` gesichert. Die Originaldatei wird nie verändert.
 pub fn import_legacy_file(
-    database: &mut Database,
+    database: &mut impl ApplicationRepository,
     path: &Path,
     expected_sha256: &str,
     confirm_skipped_records: bool,
@@ -1216,7 +1254,7 @@ pub fn import_legacy_file(
             "Der Sicherungsordner konnte nicht angelegt werden; es wurde nichts importiert: {error}"
         ))
     })?;
-    database.backup_to_new(&database_backup)?;
+    repository_result(database.backup_to_new(&database_backup))?;
     let receipt = urlaubstool_migration::commit_preview(
         database,
         &preview,
@@ -1233,7 +1271,8 @@ pub fn import_legacy_file(
                     "Der Datenabgleich konnte nicht durchgeführt werden: {error}"
                 ))
             })?;
-    let reconciliation = reconcile_import(&expected, &database.load_requests(true)?);
+    let reconciliation =
+        reconcile_import(&expected, &repository_result(database.load_requests(true))?);
     if !receipt.already_imported {
         let safety = backup_directory.join(format!("nach-abgebrochener-Migration_{stamp}.sqlite"));
         reject_unreconciled_import(database, &reconciliation, &database_backup, &safety)?;
@@ -1255,6 +1294,56 @@ pub fn import_legacy_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use urlaubstool_application::RequestRepository;
+    use urlaubstool_storage::Database;
+
+    #[test]
+    fn req_hist_005_api_restores_archived_requests_only_to_their_previous_status() {
+        let mut database = Database::open_in_memory().unwrap();
+        let now = Utc::now();
+        let date = NaiveDate::from_ymd_opt(2026, 3, 16).unwrap();
+        let request = DraftRequest {
+            request_id: "archived-request".into(),
+            start_date: date,
+            end_date: date,
+            start_half_day: false,
+            end_half_day: false,
+            requested_half_units: 2,
+            created_at_utc: now,
+            aza_dates: vec![],
+        };
+        database.create_draft(&request).unwrap();
+        database
+            .record_export(
+                &request.request_id,
+                Path::new("/tmp/request.pdf"),
+                None,
+                now,
+            )
+            .unwrap();
+        database
+            .change_status(
+                &request.request_id,
+                RequestStatus::Rejected,
+                now,
+                Some("Antrag zurückgezogen"),
+            )
+            .unwrap();
+        database
+            .change_status(&request.request_id, RequestStatus::Archived, now, None)
+            .unwrap();
+
+        assert!(
+            change_request_status(&mut database, &request.request_id, "Genehmigt", None, now)
+                .is_err()
+        );
+        assert_eq!(
+            change_request_status(&mut database, &request.request_id, "Abgelehnt", None, now)
+                .unwrap()
+                .status,
+            "Abgelehnt"
+        );
+    }
 
     #[test]
     fn req_mig_005_unreconciled_import_restores_the_previous_database() {

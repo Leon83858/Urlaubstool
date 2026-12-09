@@ -118,9 +118,14 @@ pub fn ensure_approval_within_entitlement(
 }
 
 pub trait RequestRepository {
-    type Error;
+    type Error: std::fmt::Display;
 
     fn create_draft(&mut self, request: &DraftRequest) -> Result<(), Self::Error>;
+    fn create_draft_with_export(
+        &mut self,
+        request: &DraftRequest,
+        export: Option<&ExportRecord>,
+    ) -> Result<(), Self::Error>;
     fn load_drafts(&self) -> Result<Vec<DraftRequest>, Self::Error>;
 
     /// Setzt einen geprüften Statuswechsel und schreibt ihn in den Statusverlauf.

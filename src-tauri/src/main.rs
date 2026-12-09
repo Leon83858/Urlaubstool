@@ -10,7 +10,7 @@ use tauri::Manager;
 use urlaubstool_api::{ApiError, CreateRequestInput, RequestDto, SettingsDto, StateDto};
 use urlaubstool_application::{
     calculate_vacation as calculate_in_application, prepare_request_pdf, PdfPersonalDetails,
-    StudentCalendar, VacationCalculationInput, VacationDayOutput,
+    PdfRequestData, StudentCalendar, VacationCalculationInput, VacationDayOutput,
 };
 use urlaubstool_storage::Database;
 
@@ -118,17 +118,13 @@ fn to_application_input(
 }
 
 fn export_pdf_at_path(
-    input: VacationCalculationInput,
-    personal: PdfPersonalDetails,
-    application_date: chrono::NaiveDate,
+    data: PdfRequestData,
     path: &std::path::Path,
 ) -> Result<PdfExportOutput, String> {
     let path_text = path
         .to_str()
         .ok_or("Der ausgewählte Dateipfad kann nicht dargestellt werden.")?
         .to_owned();
-    let data = prepare_request_pdf(input, personal, application_date)
-        .map_err(|error| error.to_string())?;
     urlaubstool_storage::export_pdf_to_new(&data, path).map_err(|error| error.to_string())?;
     Ok(PdfExportOutput {
         path: path_text,
@@ -215,7 +211,7 @@ async fn export_vacation_pdf(
         personnel_number: optional(personal.personnel_number),
         class_name: optional(personal.class_name),
     };
-    prepare_request_pdf(input.clone(), personal.clone(), application_date)
+    let data = prepare_request_pdf(input, personal, application_date)
         .map_err(|error| error.to_string())?;
     let selected = rfd::AsyncFileDialog::new()
         .set_title("Urlaubsantrag als PDF speichern")
@@ -227,11 +223,9 @@ async fn export_vacation_pdf(
         return Ok(None);
     };
     let path = file.path().to_path_buf();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        export_pdf_at_path(input, personal, application_date, &path)
-    })
-    .await
-    .map_err(|error| format!("PDF-Export konnte nicht abgeschlossen werden: {error}"))??;
+    let result = tauri::async_runtime::spawn_blocking(move || export_pdf_at_path(data, &path))
+        .await
+        .map_err(|error| format!("PDF-Export konnte nicht abgeschlossen werden: {error}"))??;
     Ok(Some(result))
 }
 
@@ -924,9 +918,12 @@ mod tests {
         let mut request = input("2026-03-16", "2026-03-20");
         request.aza_dates = vec!["2026-03-18".into()];
         let result = export_pdf_at_path(
-            to_application_input(request, Default::default()),
-            personal(),
-            today,
+            prepare_request_pdf(
+                to_application_input(request, Default::default()),
+                personal(),
+                today,
+            )
+            .unwrap(),
             &path,
         )
         .unwrap();
@@ -934,19 +931,21 @@ mod tests {
         let original = std::fs::read(&path).unwrap();
         assert!(original.starts_with(b"%PDF-"));
         assert!(export_pdf_at_path(
-            to_application_input(input("2026-03-16", "2026-03-20"), Default::default()),
-            personal(),
-            today,
+            prepare_request_pdf(
+                to_application_input(input("2026-03-16", "2026-03-20"), Default::default()),
+                personal(),
+                today
+            )
+            .unwrap(),
             &path
         )
         .is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let invalid = directory.join("invalid.pdf");
-        assert!(export_pdf_at_path(
+        assert!(prepare_request_pdf(
             to_application_input(input("2026-12-31", "2027-01-04"), Default::default()),
             personal(),
-            today,
-            &invalid
+            today
         )
         .is_err());
         assert!(!invalid.exists());

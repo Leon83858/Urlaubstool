@@ -4,6 +4,7 @@ mod calculation;
 mod calendar;
 mod migration;
 mod pdf;
+mod repository;
 mod requests;
 mod settings;
 
@@ -19,6 +20,7 @@ pub use migration::{
 pub use pdf::{
     prepare_request_pdf, render_request_pdf, PdfDay, PdfError, PdfPersonalDetails, PdfRequestData,
 };
+pub use repository::{ApplicationRepository, BackupRepository, CalendarRepository};
 pub use requests::{
     approved_half_units, ensure_approval_within_entitlement, ApprovalExceedsEntitlement,
     DraftRequest, ExportRecord, RequestRepository, StatusEvent, StoredRequest,

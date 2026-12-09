@@ -41,7 +41,7 @@ impl Default for UserSettings {
 }
 
 pub trait SettingsRepository {
-    type Error;
+    type Error: std::fmt::Display;
 
     fn load_settings(&self) -> Result<Option<UserSettings>, Self::Error>;
     fn save_settings(&self, settings: &UserSettings) -> Result<(), Self::Error>;

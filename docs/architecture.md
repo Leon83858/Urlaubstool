@@ -1,8 +1,8 @@
 # Architektur und Datenflüsse
 
-Diese Übersicht beschreibt den aktuellen Quellcode. Die Darstellung ist bewusst
-eine Ist-Architektur und kein Versprechen, dass alle Crates bereits vollständig
-unabhängig voneinander sind.
+Diese Übersicht beschreibt den aktuellen Quellcode. Die ausführliche
+Modul-, Datenfluss-, Datenbank- und Testdokumentation steht in
+[`../dokumentation.md`](../dokumentation.md).
 
 ## Überblick
 
@@ -25,40 +25,45 @@ flowchart TD
   end
 
   subgraph API["API und Anwendungsfälle"]
-    Api["crates/api<br/>DTOs, Validierung und Ablaufsteuerung"]
-    Application["crates/application<br/>Berechnung, Requests, Settings, PDF"]
+    Api["crates/api<br/>DTOs, Validierung und Use-Case-Koordination"]
+    Application["crates/application<br/>Berechnung, Ports, Requests, Settings, PDF"]
+    Ports["Repository-Ports<br/>Request, Settings, Calendar, Backup, Migration"]
     Domain["crates/domain<br/>Berechnungsregeln und Statusübergänge"]
     Holidays["crates/holidays<br/>Feiertage und KMK-ICS-Parser"]
     Migration["crates/migration<br/>Vorschau, Prüfung und Import alter Dateien"]
+    Application --- Ports
   end
 
   subgraph Persistence["Persistenz"]
-    Storage["crates/storage<br/>SQLite, Migrationen, Sicherungen, PDF-Dateien"]
+    Storage["crates/storage<br/>SQLite, Transaktionen, Sicherungen, PDF-Dateien"]
     SQLite[("Urlaubstool-Datenbank")]
   end
 
-  Store -->|"Tauri invoke"| Commands
-  App -->|"direkter invoke für Berechnung/PDF"| Commands
-  Commands --> Api
-  Api --> Application
-  Api --> Holidays
-  Api --> Migration
-  Api --> Storage
+  Store -. "Tauri invoke" .-> Commands
+  App -. "Version, Berechnung und PDF invoke" .-> Commands
+  Commands -->|"direkte Rust-Abhängigkeit"| Api
+  Commands -->|"direkte Rust-Abhängigkeit<br/>AppDatabase, PDF-Dateien"| Storage
+  Api -->|"direkte Rust-Abhängigkeit"| Application
+  Api -->|"direkte Rust-Abhängigkeit"| Holidays
+  Api -->|"direkte Rust-Abhängigkeit"| Migration
   Application --> Domain
   Application --> Holidays
   Holidays --> Domain
-  Migration -->|"Anwendungs-Ports und Modelle"| Application
-  Storage -->|"implementiert Repository-Ports"| Application
+  Migration -->|"direkte Rust-Abhängigkeit"| Application
+  Storage -->|"direkte Rust-Abhängigkeit;<br/>implementiert Ports"| Application
   Storage --> SQLite
 ```
 
-`crates/api` ist die Tauri-nahe Anwendungs-API: Sie baut DTOs, validiert
-Eingaben, lädt gespeicherten Kontext und koordiniert Anwendungsfälle. Sie hängt
-derzeit direkt von `crates/storage` ab und erhält daher nicht alle Persistenz
-ausschließlich über Repository-Ports. `crates/storage` implementiert Ports und
-Modelle aus `crates/application`. `crates/migration` verwendet zur Laufzeit
-Anwendungsmodelle und -Ports; die konkrete Storage-Abhängigkeit dieses Crates
-ist ausschließlich für Tests deklariert.
+Durchgezogene Pfeile zwischen Rust-Crates zeigen direkte Compile-Time-
+Abhängigkeiten; gestrichelte Pfeile zeigen UI-Aufrufe zur Laufzeit.
+`crates/api` hängt nicht von `crates/storage` ab und führt weder SQL noch
+SQLite-Typen. Die API bezieht Persistenz ausschließlich über die Ports aus
+`crates/application`; konkrete Implementierungen liegen in `crates/storage`.
+Die Tauri-Schicht hängt weiterhin direkt von `crates/storage` ab, weil sie die
+Datenbank öffnet und PDF-Dateien über die vorhandenen Storage-Helfer schreibt.
+`crates/migration` verwendet zur Laufzeit Anwendungsmodelle und den
+`MigrationRepository`-Port; seine konkrete Storage-Abhängigkeit ist ausschließlich
+für Tests deklariert.
 
 ## Module und Zuständigkeiten
 
@@ -70,8 +75,8 @@ ist ausschließlich für Tests deklariert.
 | `src/settings.ts`, `requests.ts`, `theme.ts` | Frontend-Modelle, Versionslesung und Theme |
 | `src-tauri/src/main.rs` | Registrierung der Tauri-Commands, Dateidialoge, Datenbankzustand und Systemzugriffe |
 | `src-tauri/src/diagnostics.rs` | Lokales, begrenztes und redigiertes Diagnoseprotokoll |
-| `crates/api` | Frontend-DTOs, Validierung, gespeicherter Berechnungskontext und Use-Case-Koordination |
-| `crates/application` | Urlaubsberechnung, Kalenderdaten, Request-/Settings-Ports, Status-/Migrationsmodelle und PDF-Erzeugung |
+| `crates/api` | Frontend-DTOs, Validierung, gespeicherter Berechnungskontext, Statusvalidierung und Use-Case-Koordination |
+| `crates/application` | Urlaubsberechnung, Kalenderdaten, Request-/Settings-/Calendar-/Backup-/Migration-Ports, Status-/Migrationsmodelle und PDF-Aufbereitung |
 | `crates/domain` | Ganzzahlige Halbtagseinheiten, Tagesbewertung und gültige Statusübergänge |
 | `crates/holidays` | Deutsche Feiertagsregeln sowie Validierung und Parsing des KMK-ICS-Formats |
 | `crates/migration` | Erkennung, Vorschau, Datenvalidierung und Commit der Legacy-Dateien |
@@ -96,9 +101,11 @@ Theme-Auswahl bleibt Frontend-lokal.
 4. `crates/storage` schreibt Datensätze und zugehörige Status-/AZA-/Exportdaten
    in SQLite. Zusammengehörige Änderungen laufen in Transaktionen.
 
-Statusänderungen werden gegen die Domain-Übergangstabelle geprüft. Ein
-erfolgreicher PDF-Export speichert zusätzlich einen Exportnachweis. Gelöschte
-Anträge bleiben als Status erhalten und können wiederhergestellt werden.
+Statusänderungen werden vor dem Speichern über die Domain-Übergangstabelle
+geprüft; SQLite prüft denselben Übergang nochmals innerhalb der Transaktion.
+Ein erfolgreicher PDF-Export speichert zusätzlich einen Exportnachweis.
+Gelöschte Anträge bleiben als Status erhalten und können nur in den vorherigen
+Status wiederhergestellt werden.
 
 ### Berechnung und Feiertage
 
@@ -106,6 +113,8 @@ Die API ersetzt vom Frontend übermittelte fachliche Einstellungen durch den
 gespeicherten Stand. `crates/application` erstellt Kalenderfakten und delegiert
 die Tagesbewertung an `crates/domain`. `crates/holidays` berechnet gesetzliche
 Feiertage offline; es gibt dafür keine zweite Backend-/Frontend-Berechnung.
+Die Oberfläche verwendet Halbtagseinheiten zur Ein-/Ausgabe und Darstellung;
+fachliche Berechnung und Validierung liegen im Backend.
 Kalender und Jahresübersicht erhalten ihre fachlichen Daten ebenfalls über
 Tauri-Commands.
 
@@ -120,8 +129,11 @@ betroffenen Bundeslands in einer SQLite-Transaktion.
 ### PDF, Sicherung und Migration
 
 - Die PDF-Vorlage liegt als eingebettete Ressource in
-  `crates/application/assets`. Das PDF wird auf einem vom Nutzer gewählten Pfad
-  neu angelegt; SQLite speichert Exportpfad und Zeit, nicht den PDF-Inhalt.
+  `crates/application/assets`. Tauri öffnet den Dialog, die vorbereiteten
+  `PdfRequestData` werden einmalig durch Application berechnet und von Storage
+  auf einem neuen Nutzerpfad geschrieben; SQLite speichert Exportpfad und Zeit,
+  nicht den PDF-Inhalt. Bei gespeicherten Anträgen berechnet die API vor dem
+  Export den Antrag erneut und vergleicht ihn mit dem gespeicherten Verbrauch.
 - Backups werden als neue Dateien angelegt und geprüft. Vor einer
   Wiederherstellung wird der aktuelle Datenbestand gesichert; bei einem Fehler
   wird der vorherige Stand zurückgespielt.
@@ -186,13 +198,11 @@ ESLint-Konfiguration ist im Anwendungs-Repository derzeit nicht eingerichtet.
 
 ## Bekannte Architekturgrenzen
 
-- Die API koordiniert Use-Cases, greift aber auch direkt auf den konkreten
-  SQLite-`Database`-Typ zu. Eine spätere stärkere Inversion könnte
-  Repository-Ports in der API durchgängig nutzen; dafür wäre ein breiterer
-  Architekturumbau erforderlich.
 - `public_holidays` und der zugehörige `calendar_sources`-Quellentyp sind im
   aktuellen Laufzeitpfad ungenutzt. Feiertage werden offline in `holidays`
   berechnet. Die Tabelle bleibt vorerst bestehen, um keine Schemaänderung ohne
   Bedarf und Migrationsnutzen vorzunehmen.
 - Die Oberfläche bietet eine Browser-Vorschau mit `localStorage`; diese ist
   keine alternative persistente Desktop-Datenbank.
+- Die Tauri-Komposition kennt weiterhin `Database` direkt. Sie ist der
+  Systemrand für lokale Datenbank- und Dateizugriffe und nicht Teil der Domain.

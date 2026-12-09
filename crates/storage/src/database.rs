@@ -10,10 +10,10 @@ use rusqlite::{
 };
 use thiserror::Error;
 use urlaubstool_application::{
-    validate_status_transition, DraftRequest, ExportRecord, ImportCommitReport, LegacyImportBatch,
-    MigrationRepository, PdfError, RequestRepository, RequestStatus, SchoolBreakRecord,
-    SchoolHolidayImport, SettingsRepository, StatusEvent, StatusTransitionError, StoredRequest,
-    UserSettings,
+    validate_status_transition, BackupRepository, CalendarRepository, DraftRequest, ExportRecord,
+    ImportCommitReport, LegacyImportBatch, MigrationRepository, PdfError, RequestRepository,
+    RequestStatus, SchoolBreakRecord, SchoolHolidayImport, SettingsRepository, StatusEvent,
+    StatusTransitionError, StoredRequest, UserSettings,
 };
 
 pub const CURRENT_SCHEMA_VERSION: i32 = 2;
@@ -656,10 +656,49 @@ impl SettingsRepository for Database {
     }
 }
 
+impl CalendarRepository for Database {
+    type Error = StorageError;
+
+    fn load_school_holidays(
+        &self,
+        state_code: &str,
+    ) -> Result<Option<SchoolHolidayImport>, Self::Error> {
+        Database::load_school_holidays(self, state_code)
+    }
+
+    fn replace_school_holidays(&mut self, import: &SchoolHolidayImport) -> Result<(), Self::Error> {
+        Database::replace_school_holidays(self, import)
+    }
+}
+
+impl BackupRepository for Database {
+    type Error = StorageError;
+
+    fn backup_to_new(&self, destination: &Path) -> Result<(), Self::Error> {
+        Database::backup_to_new(self, destination)
+    }
+
+    fn restore_from_backup(
+        &mut self,
+        backup: &Path,
+        safety_backup: &Path,
+    ) -> Result<(), Self::Error> {
+        Database::restore_from_backup(self, backup, safety_backup)
+    }
+}
+
 impl RequestRepository for Database {
     type Error = StorageError;
 
     fn create_draft(&mut self, request: &DraftRequest) -> Result<(), Self::Error> {
+        self.create_draft_with_export(request, None)
+    }
+
+    fn create_draft_with_export(
+        &mut self,
+        request: &DraftRequest,
+        export: Option<&ExportRecord>,
+    ) -> Result<(), Self::Error> {
         if request.request_id.trim().is_empty()
             || request.start_date > request.end_date
             || request.start_date.year() != request.end_date.year()
@@ -701,6 +740,9 @@ impl RequestRepository for Database {
             "INSERT INTO request_status_events (event_id, request_id, previous_status, new_status, occurred_at_utc) VALUES (?1, ?2, NULL, 'Draft', ?3)",
             params![format!("created:{}", request.request_id), request.request_id, timestamp],
         )?;
+        if let Some(export) = export {
+            record_export_in_transaction(&transaction, &request.request_id, export)?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -874,47 +916,15 @@ impl RequestRepository for Database {
         content_sha256: Option<&str>,
         exported_at_utc: DateTime<Utc>,
     ) -> Result<(), Self::Error> {
-        let path_text = file_path
-            .to_str()
-            .filter(|path| !path.is_empty())
-            .ok_or_else(|| {
-                StorageError::InvalidRequest("Der Exportpfad kann nicht gespeichert werden.".into())
-            })?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = stored_status(&transaction, request_id)?;
-        if current == RequestStatus::Deleted {
-            return Err(StorageError::InvalidRequest(
-                "Für einen gelöschten Antrag kann kein Export festgehalten werden.".into(),
-            ));
-        }
-        let timestamp = exported_at_utc.to_rfc3339();
-        let sequence: i64 = transaction.query_row(
-            "SELECT count(*) FROM export_records WHERE request_id = ?1",
-            [request_id],
-            |row| row.get(0),
-        )?;
-        transaction.execute(
-            "INSERT INTO export_records (export_id, request_id, file_path, content_sha256, exported_at_utc)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                format!("export:{request_id}:{}:{timestamp}", sequence + 1),
-                request_id,
-                path_text,
-                content_sha256,
-                timestamp
-            ],
-        )?;
-        if current == RequestStatus::Draft {
-            apply_status_change(
-                &transaction,
-                request_id,
-                RequestStatus::Exported,
-                exported_at_utc,
-                None,
-            )?;
-        }
+        let export = ExportRecord {
+            file_path: file_path.to_path_buf(),
+            content_sha256: content_sha256.map(str::to_owned),
+            exported_at_utc,
+        };
+        record_export_in_transaction(&transaction, request_id, &export)?;
         transaction.commit()?;
         Ok(())
     }
@@ -935,6 +945,53 @@ impl RequestRepository for Database {
         }
         Ok(exports)
     }
+}
+
+fn record_export_in_transaction(
+    transaction: &Transaction<'_>,
+    request_id: &str,
+    export: &ExportRecord,
+) -> Result<(), StorageError> {
+    let path_text = export
+        .file_path
+        .to_str()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| {
+            StorageError::InvalidRequest("Der Exportpfad kann nicht gespeichert werden.".into())
+        })?;
+    let current = stored_status(transaction, request_id)?;
+    if current == RequestStatus::Deleted {
+        return Err(StorageError::InvalidRequest(
+            "Für einen gelöschten Antrag kann kein Export festgehalten werden.".into(),
+        ));
+    }
+    let timestamp = export.exported_at_utc.to_rfc3339();
+    let sequence: i64 = transaction.query_row(
+        "SELECT count(*) FROM export_records WHERE request_id = ?1",
+        [request_id],
+        |row| row.get(0),
+    )?;
+    transaction.execute(
+        "INSERT INTO export_records (export_id, request_id, file_path, content_sha256, exported_at_utc)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            format!("export:{request_id}:{}:{timestamp}", sequence + 1),
+            request_id,
+            path_text,
+            export.content_sha256,
+            timestamp
+        ],
+    )?;
+    if current == RequestStatus::Draft {
+        apply_status_change(
+            transaction,
+            request_id,
+            RequestStatus::Exported,
+            export.exported_at_utc,
+            None,
+        )?;
+    }
+    Ok(())
 }
 
 fn stored_status(
@@ -1674,6 +1731,41 @@ mod tests {
             .query_row("SELECT count(*) FROM migration_runs", [], |row| row.get(0))
             .expect("count rows");
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn req_hist_006_failed_initial_export_rolls_back_request_and_history() {
+        let mut database = Database::open_in_memory().expect("open database");
+        let now = Utc::now();
+        let date = NaiveDate::from_ymd_opt(2026, 3, 16).unwrap();
+        let request = DraftRequest {
+            request_id: "request-with-invalid-export".into(),
+            start_date: date,
+            end_date: date,
+            start_half_day: false,
+            end_half_day: false,
+            requested_half_units: 2,
+            created_at_utc: now,
+            aza_dates: vec![],
+        };
+        let export = ExportRecord {
+            file_path: PathBuf::new(),
+            content_sha256: None,
+            exported_at_utc: now,
+        };
+
+        assert!(database
+            .create_draft_with_export(&request, Some(&export))
+            .is_err());
+        assert!(database.load_requests(true).unwrap().is_empty());
+        assert!(matches!(
+            database.load_status_events(&request.request_id),
+            Err(StorageError::RequestNotFound(_))
+        ));
+        assert!(database
+            .load_exports(&request.request_id)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -52,8 +52,8 @@ Der Windows-Installer lässt sich auf dem Mac per Cross-Build mit `scripts/bundl
 | Pfad | Zweck |
 |---|---|
 | `crates/domain` | Urlaubsregeln und Domainmodelle |
-| `crates/application` | Anwendungsfälle und PDF-Vorlage |
-| `crates/api` | Anwendungs-API |
+| `crates/application` | Anwendungsfälle, Repository-Ports und PDF-Vorlage |
+| `crates/api` | DTOs und Use-Case-API |
 | `crates/holidays` | Gesetzliche Feiertage und ICS-Ferienimport |
 | `crates/migration` | Übernahme von Altdaten |
 | `crates/storage` | Lokale SQLite-Speicherung |
@@ -61,7 +61,10 @@ Der Windows-Installer lässt sich auf dem Mac per Cross-Build mit `scripts/bundl
 | `src` | React-/TypeScript-Oberfläche |
 | `assets`, `scripts`, `docs` | App-Symbol, Buildskripte und Installationsanleitung |
 
-Die tatsächlichen Module, Datenflüsse, Tauri-Befehle und SQLite-Tabellen sind in der [Architekturübersicht](docs/architecture.md) beschrieben.
+Die tatsächlichen Module, Repository-Schnittstellen, Datenflüsse,
+Request-Lifecycle, Migrationen und SQLite-Tabellen sind in der
+[technischen Dokumentation](dokumentation.md) und der
+[Architekturübersicht](docs/architecture.md) beschrieben.
 
 ## Lizenz
 
