@@ -26,59 +26,78 @@ Schulferien kommen aus lokal importierten KMK-ICS-Dateien.
 ## Architektur und Abhängigkeiten
 
 ```mermaid
-flowchart TD
+flowchart LR
   subgraph Frontend["React / TypeScript"]
     App["src/App.tsx"]
     Store["src/store.ts"]
-    Helpers["Kalender, Request-Historie,<br/>Halbtage, Datum, Summary"]
+    History["History-Filter und Sortierung<br/>src/history.ts"]
+    Records["Request Records<br/>src/requests.ts"]
     Browser["Browser-Vorschau:<br/>localStorage"]
     App --> Store
-    App --> Helpers
+    App --> History
+    History --> Records
     App --> Browser
   end
 
   subgraph Tauri["Tauri / Systemgrenze"]
-    Commands["src-tauri/src/main.rs<br/>Commands, Dialoge, AppDatabase"]
+    Commands["src-tauri/src/main.rs<br/>Commands und Composition Root"]
     Diagnostics["src-tauri/src/diagnostics.rs"]
     Commands --> Diagnostics
   end
 
   subgraph AppCrates["Anwendungs- und Fachschichten"]
     Api["crates/api<br/>DTOs, Use-Case-Abläufe"]
-    Application["crates/application<br/>Berechnung, PDF-Aufbereitung,<br/>Repository-Ports"]
+    Application["crates/application<br/>Services, PDF-Renderer,<br/>Repository-Ports"]
+    Calculation["Vacation Calculation"]
+    PdfGenerator["PDF-Aufbereitung und Renderer"]
+    Ports["Repository Ports<br/>Request, Settings, Calendar,<br/>Backup, Migration, PDF-Datei"]
     Domain["crates/domain<br/>Fachregeln, Statusübergänge"]
     Holidays["crates/holidays<br/>Feiertage, ICS-Parser"]
     Migration["crates/migration<br/>Legacy-Vorschau und Import"]
+    Application --> Calculation
+    Application --> PdfGenerator
+    Application --> Domain
+    Application --> Holidays
+    PdfGenerator --> Calculation
+    Holidays --> Domain
   end
 
   subgraph Persistence["Persistenz"]
-    Storage["crates/storage<br/>SQLite, Transaktionen,<br/>Backups, PDF-Dateiausgabe"]
-    Sqlite[("SQLite")]
+    SqliteRepo["SQLite Repository<br/>crates/storage::Database"]
+    Sqlite[("SQLite-Datei")]
+    ExportRecords["export_records<br/>PDF-Pfad, Zeit, optionaler Hash"]
+    PdfStorage["PDF-Dateiadapter<br/>crates/storage::PdfFileStorage"]
     PdfFiles[("Lokale PDF-Dateien")]
+    SqliteRepo --> Sqlite
+    SqliteRepo --> ExportRecords
+    ExportRecords --> Sqlite
+    PdfStorage --> PdfFiles
   end
 
   Store -. "Tauri invoke" .-> Commands
-  App -. "Version, Berechnung, PDF invoke" .-> Commands
-  Commands -->|"direkter Aufruf"| Api
-  Commands -->|"direkter lokaler Dateizugriff"| Storage
+  Commands -->|"Tauri Commands → Use Cases"| Api
+  Commands -->|"Composition Root erzeugt"| SqliteRepo
+  Commands -->|"stellt Dateiadapter bereit"| PdfStorage
   Api --> Application
-  Api --> Holidays
+  Api --> Ports
   Api --> Migration
-  Application --> Domain
-  Application --> Holidays
-  Holidays --> Domain
-  Migration --> Application
-  Storage -->|"implementiert Ports"| Application
-  Storage --> Sqlite
-  Storage --> PdfFiles
+  Migration --> Ports
+  SqliteRepo -->|"implementiert"| Ports
+  PdfStorage -->|"implementiert"| Ports
+  Api -. "Port-Aufrufe am bereitgestellten Adapter" .-> SqliteRepo
+  Api -. "PDF-Datei speichern / Rollback" .-> PdfStorage
+  App --> History
 ```
 
-Die fachlichen Rust-Crates hängen nicht von Tauri oder SQLite ab. `api`
-übersetzt Frontend-Daten in Anwendungsabläufe und verwendet für Persistenz nur
-Ports aus `application`. `storage` implementiert diese Ports mit SQLite.
-`src-tauri` ist der Composition Root und darf `Database` direkt kennen, um
-Dateipfade, Datenbankzustand und Dialoge bereitzustellen. Die direkte
-Storage-Abhängigkeit von `migration` besteht nur in dessen Tests.
+Durchgezogene Pfeile zwischen Rust-Komponenten zeigen direkte
+Compile-Time-Abhängigkeiten; gestrichelte Pfeile zeigen UI- oder
+Port-Aufrufe zur Laufzeit. `crates/api` ist die Use-Case-Fassade und greift
+über Application-Ports auf Persistenz zu. `crates/application` stellt die
+Ports und fachlichen Services bereit; die API koordiniert diese Services mit
+den Ports. `crates/storage::Database` implementiert die SQLite-Ports und liegt
+in der Infrastructure Layer. `src-tauri` kennt `Database` nur am Composition
+Root, um den Adapter zu öffnen und bereitzustellen; Commands führen kein SQL
+aus. Domain und Application hängen nicht von SQLite oder Tauri ab.
 
 ### Modulverantwortlichkeiten
 
@@ -87,14 +106,14 @@ Storage-Abhängigkeit von `migration` besteht nur in dessen Tests.
 | `src/App.tsx` | React-Ansichten und UI-Abläufe |
 | `src/store.ts` | Tauri-Aufrufe, DTO-Übertragung und Fehlerergebnisse |
 | `src/half-units.ts`, `src/dates.ts`, `src/calendar.ts`, `src/aza.ts`, `src/history.ts`, `src/summary.ts` | UI-nahe Formatierung, Eingabe und Darstellung; keine maßgebliche Persistenz oder Backend-Fachvalidierung |
-| `src-tauri/src/main.rs` | Tauri-Commands, Dateidialoge, Datenbankzustand, Systemzugriff und PDF-Export-Orchestrierung |
+| `src-tauri/src/main.rs` | Tauri-Commands, Dateidialoge, Datenbankzustand, Systemzugriff und Aufruf der PDF-Use-Cases |
 | `src-tauri/src/diagnostics.rs` | Lokales Diagnoseprotokoll |
 | `crates/api` | DTOs, Eingabevalidierung, Use-Case-Koordination, geladener Persistenzkontext und Lifecycle-Aufrufe |
-| `crates/application` | Berechnungsabläufe, Repository-Ports, Request-/Settings-Modelle und PDF-Aufbereitung |
+| `crates/application` | Berechnungsabläufe, Repository-Ports, Request-/Settings-Modelle, PDF-Aufbereitung und Renderer |
 | `crates/domain` | Fachregeln für Urlaubstage, Halbtagseinheiten und Statuswechsel |
 | `crates/holidays` | Offline-Feiertagsregeln sowie Validierung und Parsing von KMK-ICS-Dateien |
 | `crates/migration` | Erkennung, Vorschau, Validierung und atomarer Commit von Legacy-Dateien |
-| `crates/storage` | SQLite-Schema und -Repository-Implementierungen, Transaktionen, Backups und PDF-Dateiausgabe |
+| `crates/storage` | SQLite-Schema und -Repository-Implementierungen, Transaktionen, Backups sowie PDF-Dateiadapter |
 
 ## Application API und Persistence
 
@@ -110,10 +129,14 @@ Storage-Abhängigkeit von `migration` besteht nur in dessen Tests.
 | `BackupRepository` | Neue Sicherung erstellen und Datenbank wiederherstellen |
 | `MigrationRepository` | Legacy-Import-Batch atomar anwenden |
 | `ApplicationRepository` | Zusammengesetzter Port für die API |
+| `PdfFileRepository` | PDF-Bytes auf einen neuen Dateipfad schreiben und bei fehlgeschlagenem DB-Commit entfernen |
 
-`crates/storage::Database` implementiert diese Ports. Repositoryfehler werden
-an der API-Grenze in einen API-Fehler übersetzt; die Storage-Fehlerart wird
-nicht durch die Use Cases geleakt.
+`crates/storage::Database` implementiert die SQLite-Ports;
+`crates/storage::PdfFileStorage` implementiert `PdfFileRepository` für das
+Dateisystem. Repositoryfehler werden an der API-Grenze in einen API-Fehler
+übersetzt; die Storage-Fehlerart wird nicht durch die Use Cases geleakt.
+`src-tauri/src/main.rs` öffnet und liefert die Adapter am Composition Root,
+führt aber weder SQL noch Repository-Operationen direkt aus.
 
 Zusammengehörige Änderungen verwenden SQLite-Transaktionen. Insbesondere
 werden Antrag, AZA-Daten, initiales Statusereignis und ein optionaler
@@ -169,6 +192,22 @@ als exklusiv behandelt.
 
 ## Request Lifecycle
 
+### Request History
+
+`App.tsx` lädt im Desktopbetrieb den `DesktopState` einmal über
+`store.ts → load_state → api::load_state`. Die API liest Anträge, Statusereignisse
+und letzte Exportnachweise über `RequestRepository`; gelöschte Anträge werden
+getrennt an die Oberfläche geliefert. `HistoryView` wählt die aktive Liste,
+und `history.ts` filtert nach Jahr und Status sowie sortiert absteigend nach
+Startdatum. `requests.ts` liefert Request-Typen und gemeinsame Status-Helfer.
+Für leere Filterergebnisse zeigt die Ansicht einen passenden Leerzustand.
+
+Nach Statuswechsel und Export übernimmt `App.tsx` ausschließlich das vom
+Backend zurückgegebene Request-DTO (`applyRequestUpdate` /
+`applyDeletedUpdate`). Import und Wiederherstellung ersetzen den lokalen
+DesktopState mit dem Backend-Ergebnis. Frontend-Statusprüfungen steuern nur
+die verfügbaren Aktionen; der API-/Domain-Use-Case bleibt maßgeblich.
+
 ### Erstellen und Exportieren
 
 - Die API validiert Kennung, Zeitraum, AZA-Tage und gespeicherte Berechnungs-
@@ -176,15 +215,20 @@ als exklusiv behandelt.
 - Der erwartete Verbrauch aus der Vorschau muss mit dem Backend-Ergebnis
   übereinstimmen, andernfalls wird nichts gespeichert.
 - Antrag, AZA-Daten und Anfangsstatus `Draft` werden zusammen geschrieben.
-  Wenn beim Erstellen bereits ein PDF-Exportnachweis übergeben wird, werden
-  Draft, Statusereignis und Exportnachweis in derselben Transaktion geschrieben.
+  Beim PDF-Erstantrag werden Draft, Statusereignisse und Exportnachweis in
+  derselben Transaktion geschrieben.
 - Ein späterer PDF-Export eines gespeicherten Antrags berechnet dessen
   PDF-Daten anhand des gespeicherten Antrags erneut. Der PDF-Inhalt wird auf
   einem neuen lokalen Pfad gespeichert; SQLite hält Pfad, Zeit und optional
   SHA-256 als Nachweis fest.
-- Beim erstmaligen Export wird `PdfRequestData` einmal erzeugt und an den
-  Dateischreibpfad weitergereicht. Es gibt keine zweite Urlaubsberechnung im
-  Dateiexport.
+- Beim PDF-Erstantrag berechnet die API den Verbrauch einmal und leitet
+  dasselbe Berechnungsergebnis an die PDF-Aufbereitung weiter. Die API schreibt
+  die PDF-Datei über `PdfFileRepository` und legt Antrag samt Exportnachweis
+  atomar an. Scheitert der DB-Commit, wird die neu geschriebene Datei entfernt;
+  kann auch das Entfernen nicht ausgeführt werden, meldet der Fehler den Pfad.
+- Bei einem späteren Export werden PDF-Datei und Exportnachweis ebenfalls
+  über einen API-Use-Case koordiniert. Ein DB-Fehler entfernt die neu
+  geschriebene Datei; ein vorhandenes Ziel wird nie überschrieben.
 
 ### Statusübergänge
 
@@ -214,21 +258,28 @@ lehnt unzulässige Übergänge auch dann ab, wenn sie nicht aus der API stammen.
 
 ## PDF-Fluss
 
-1. Tauri orchestriert Dateidialoge und übergibt Anwendungsdaten.
-2. Bei einem neuen Antrag bereitet `application::prepare_request_pdf` die
-   `PdfRequestData` einmalig auf.
-3. Bei einem bereits gespeicherten Antrag lädt die API den Antrag und
-   Berechnungsgrundlagen und bereitet die PDF-Daten erneut auf.
-4. `application` rendert anhand der eingebetteten Vorlage.
-5. `storage` schreibt die Datei auf einen neuen Pfad und überschreibt keine
-   vorhandene Datei.
-6. API/Repository speichern Exportpfad, Zeit und optionalen Hash. Kann die
-   Datenbank den Nachweis nach dem Schreiben nicht speichern, meldet der
-   Tauri-Befehl ausdrücklich, dass das PDF bereits geschrieben, aber nicht am
-   Antrag vermerkt wurde.
+1. Tauri orchestriert nur Dateidialog und Command-Aufruf.
+2. Der API-Use-Case lädt gespeicherte Einstellungen und Requestdaten über
+   Repository-Ports. Für einen neuen Antrag berechnet er den Urlaub einmal;
+   `application::prepare_request_pdf_from_calculation` erzeugt die PDF-Daten
+   aus genau diesem Berechnungsergebnis.
+3. `application::render_request_pdf` erzeugt aus PDF-Daten und eingebetteter
+   Vorlage die PDF-Bytes.
+4. `PdfFileStorage` schreibt die Bytes auf einen neuen Dateipfad und
+   überschreibt keine vorhandene Datei.
+5. Beim Erstantrag schreibt die API Antrag, Statusverlauf und PDF-Nachweis
+   innerhalb einer SQLite-Transaktion. Scheitert der Commit, entfernt sie die
+   neu erzeugte Datei; falls das Entfernen scheitert, nennt die Fehlermeldung
+   den Pfad und beide Fehler.
+6. Beim Export eines gespeicherten Antrags berechnet die API aus gespeicherten
+   Daten erneut, prüft den Verbrauch gegen den gespeicherten Antrag und
+   speichert danach Datei und Exportnachweis über denselben Use-Case-/Port-
+   Ablauf. SQLite speichert Pfad, Zeit und optional SHA-256, nicht die PDF-
+   Bytes.
 
-Damit bleiben PDF-Aufbereitung, Dialog-/Command-Orchestrierung und Dateispeicher
-getrennt. Die fachliche Berechnung wird nicht in Tauri dupliziert.
+PDF-Aufbereitung, Template-Rendering, Dateischreiben und SQLite-Nachweis liegen
+damit in getrennten Application-/Infrastructure-Verantwortlichkeiten. Tauri
+dupliziert keine Urlaubsberechnung.
 
 ## Legacy Migration
 
@@ -240,6 +291,11 @@ schreibt den Batch transaktional und verhindert doppelte Übernahmen über die
 Migrationskennung. Nach dem Import gleicht die API Anträge und Jahressummen mit
 dem erwarteten Batch ab; bei Abweichungen wird die Sicherung zurückgespielt und
 der Fehler gemeldet.
+
+Ein Legacy-Settings-Import überschreibt keine vorhandenen Einstellungen.
+`Database::apply_legacy_import` prüft das Vorhandensein des Settings-Datensatzes
+innerhalb derselben Transaktion und bricht den gesamten Batch bei einem
+Konflikt ab. Die Vorschau kennzeichnet diesen Konflikt vor dem Import.
 
 Die Verwendung des `UserSettings`-Anwendungsmodells beim Lesen einer alten
 Settings-Datei ist eine Datenmodell-Abhängigkeit der Migration und keine
@@ -273,8 +329,9 @@ Persistenzfehler in `ApiError`, Tauri serialisiert den Fehlertext für den
 Aufrufer und der Frontend-Store wandelt fehlgeschlagene Commands in ein
 explizites `{ ok: false, error }`-Ergebnis. Die Oberfläche zeigt Fehler für
 Speichern, Berechnung, PDF-Export und Import an. Bei einem PDF, das bereits
-geschrieben wurde, aber nicht mehr in SQLite registriert werden konnte, enthält
-die Fehlermeldung den Dateipfad; die Datei wird nicht stillschweigend entfernt.
+geschrieben wurde, aber nicht in SQLite registriert werden konnte, entfernt der
+Use Case die neu erzeugte Datei. Falls auch das Entfernen fehlschlägt, enthält
+die Fehlermeldung den Dateipfad und beide Fehlerursachen.
 
 `withErrorLog` meldet fehlgeschlagene Backend-Commands mit Befehlsnamen und
 Fehlermeldung, nicht mit den übermittelten Formulardaten. Das lokale
@@ -296,16 +353,19 @@ Schreibvorgang.
 
 ## Abgleich mit GitDiagram
 
-GitDiagram stellt aktuell eine automatisch erzeugte Übersicht mit 29
-Komponenten und 37 Verbindungen dar (Stand 9. Dezember 2026, 13:01 Uhr;
-24 Verbindungen mit ausgewiesener Evidenz). Der Quellcode bleibt maßgeblich.
+GitDiagram stellt aktuell eine automatisch erzeugte Übersicht mit 27
+Komponenten und 35 Verbindungen dar (Stand 9. Dezember 2026, 13:15 Uhr;
+23 Verbindungen mit ausgewiesener Evidenz). Dieser Stand stammt vom Commit
+vor den aktuellen PDF-Use-Case-Änderungen. Nach Veröffentlichung des Patches
+muss GitDiagram erneut regeneriert werden. Der Quellcode bleibt maßgeblich.
 Bekannte Unterschiede beziehungsweise Interpretationsgrenzen:
 
 | GitDiagram-Aussage/Abdeckung | Tatsächlicher Quellcode | Einordnung |
 |---|---|---|
 | Die Beschreibung sagt, das Frontend validiere Settings und Request-Status. | Die UI prüft Eingaben und blendet nicht angebotene Aktionen aus (`settings.ts`, `history.ts`); maßgebliche Validierung und Statusübergänge liegen zusätzlich in `api` und `domain::validate_transition`. | UI-Prüfung ist UX-Schutz, keine Vertrauensgrenze. Das versionierte Mermaid-Diagramm benennt Backend und Domain als maßgebliche Schicht. |
 | `Legacy Migration[migration.rs]` verlinkt auf `crates/application/src/migration.rs`. | Diese Datei enthält Importmodelle und `MigrationRepository`; Parsing, Vorschau, Sicherung und Commit liegen im eigenen Crate `crates/migration` (`preview.rs`, `backup.rs`, `commit.rs`). | Der automatisch gezeichnete Knoten lässt die Crate-Grenze verschwimmen. `docs/architecture.md` zeigt `migration` separat. |
-| Die Grafik zeigt Verbindungen wie „uses database“ und „implemented by storage“. | `src-tauri` hängt direkt von `storage` ab; `storage` implementiert die Application-Ports. `api` hat keine normale Storage-Abhängigkeit. | Die automatische Grafik zeigt Beziehungen, unterscheidet aber nicht überall sicher zwischen Compile-Time-Abhängigkeit und Laufzeit-Datenfluss. Das versionierte Mermaid-Diagramm kennzeichnet diese Pfeilarten explizit. |
+| Die Grafik zeigt Verbindungen wie „uses database“ und „implemented by storage“, gruppiert aber die konkreten Adapter. | `src-tauri` erzeugt am Composition Root `Database` und `PdfFileStorage`; API-Use-Cases rufen Repository-Ports auf. `Database` implementiert die SQLite-Ports, `PdfFileStorage` den Dateisystem-Port. | Die automatische Grafik unterscheidet nicht zuverlässig zwischen Compile-Time-Abhängigkeit, Adapterbereitstellung und Port-Aufruf. Das versionierte Mermaid-Diagramm stellt diese Kanten getrennt dar. |
+| PDF-Generator, Exportnachweise und PDF-Dateispeicher sind nicht vollständig getrennt. | PDF-Aufbereitung/Renderer liegen in `crates/application`; `export_records` liegen in SQLite; `PdfFileStorage` schreibt PDF-Bytes ins Dateisystem. | Das generierte Bild ist eine Übersicht, kein vollständiger Use-Case-/Port-Plan. |
 | Browser-Vorschau und ihr `localStorage` sind im erzeugten Komponentenbild nicht vollständig sichtbar. | Die Browser-Vorschau ist eine alternative UI-Demonstration; die persistente Desktop-App nutzt SQLite über Tauri. | Kein fehlender Backend-Baustein; im versionierten Diagramm als Browser-Storage ausgewiesen. |
 
 `docs/architecture.md` enthält die versionierte Mermaid-Quelle für die
@@ -324,11 +384,13 @@ Tests sind in den jeweiligen Rust-Crates als Unit-Tests abgelegt. Kritische
 Bereiche enthalten Tests für Statusübergänge, Halbtagseinheiten,
 Berechnungsregeln, PDF-Daten, SQLite-Upgrades und -Transaktionen,
 Sicherungen/Wiederherstellung, Schulferien sowie idempotente und
-abgleichgesicherte Legacy-Imports. Die neu ergänzten Regressionstests prüfen,
-dass ein fehlgeschlagener initialer PDF-Export Antrag und Historie zurückrollt
-und dass die API archivierte Anträge nur in den vorherigen Status
-wiederherstellt. Ein instrumentierter Coverage-Prozentsatz wird nicht
-generiert.
+abgleichgesicherte Legacy-Imports. Neue Regressionstests prüfen, dass ein
+PDF-Erstantrag genau eine Request-/Export-Transaktion verwendet, bei
+fehlgeschlagenem Commit die neu geschriebene PDF entfernt wird und ein
+erfolgreicher Export Request, Statusverlauf und PDF-Metadaten gemeinsam
+aktualisiert. Weitere Tests prüfen, dass die API archivierte Anträge nur in
+den vorherigen Status wiederherstellt. Ein instrumentierter
+Coverage-Prozentsatz wird nicht generiert.
 
 Im App-Repository:
 

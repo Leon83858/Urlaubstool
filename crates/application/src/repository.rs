@@ -25,6 +25,14 @@ pub trait BackupRepository {
     ) -> Result<(), Self::Error>;
 }
 
+pub trait PdfFileRepository {
+    type Error: std::fmt::Display;
+
+    fn write_pdf_to_new(&self, destination: &Path, contents: &[u8]) -> Result<(), Self::Error>;
+
+    fn remove_new_pdf(&self, destination: &Path) -> Result<(), Self::Error>;
+}
+
 pub trait ApplicationRepository:
     SettingsRepository + RequestRepository + MigrationRepository + CalendarRepository + BackupRepository
 {

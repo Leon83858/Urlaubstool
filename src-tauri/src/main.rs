@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use urlaubstool_api::{ApiError, CreateRequestInput, RequestDto, SettingsDto, StateDto};
 use urlaubstool_application::{
-    calculate_vacation as calculate_in_application, prepare_request_pdf, PdfPersonalDetails,
-    PdfRequestData, StudentCalendar, VacationCalculationInput, VacationDayOutput,
+    calculate_vacation as calculate_in_application, StudentCalendar, VacationCalculationInput,
+    VacationDayOutput,
 };
-use urlaubstool_storage::Database;
+use urlaubstool_storage::{Database, PdfFileStorage};
 
 const DATABASE_FILE_NAME: &str = "urlaubstool.sqlite";
 
@@ -63,21 +63,6 @@ struct CalculationInput {
     include_optional_holidays: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PdfPersonalInput {
-    first_name: String,
-    last_name: String,
-    #[serde(default)]
-    address: String,
-    department: String,
-    #[serde(default)]
-    personnel_number: String,
-    class_name: String,
-    /// Antragsdatum (lokales Datum der Oberfläche, JJJJ-MM-TT).
-    application_date: String,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CalculationOutput {
@@ -89,13 +74,6 @@ struct CalculationOutput {
     errors: Vec<String>,
     warnings: Vec<String>,
     days: Vec<VacationDayOutput>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PdfExportOutput {
-    path: String,
-    requested_half_units: u32,
 }
 
 fn to_application_input(
@@ -115,21 +93,6 @@ fn to_application_input(
         include_optional_holidays: input.include_optional_holidays,
         student,
     }
-}
-
-fn export_pdf_at_path(
-    data: PdfRequestData,
-    path: &std::path::Path,
-) -> Result<PdfExportOutput, String> {
-    let path_text = path
-        .to_str()
-        .ok_or("Der ausgewählte Dateipfad kann nicht dargestellt werden.")?
-        .to_owned();
-    urlaubstool_storage::export_pdf_to_new(&data, path).map_err(|error| error.to_string())?;
-    Ok(PdfExportOutput {
-        path: path_text,
-        requested_half_units: data.requested_half_units,
-    })
 }
 
 /// Berufsschule und importierte Schulferien aus der lokalen Datenbank (REQ-CALC-006/007).
@@ -186,47 +149,6 @@ fn calculate_application_input(
         warnings: result.warnings,
         days: result.days,
     })
-}
-
-#[tauri::command]
-async fn export_vacation_pdf(
-    state: tauri::State<'_, AppDatabase>,
-    input: CalculationInput,
-    personal: PdfPersonalInput,
-) -> Result<Option<PdfExportOutput>, String> {
-    let file_name = format!(
-        "Urlaubsantrag_{}_bis_{}.pdf",
-        input.start_date, input.end_date
-    );
-    let input = stored_context_input(&state, input)?;
-    let application_date =
-        chrono::NaiveDate::parse_from_str(&personal.application_date, "%Y-%m-%d")
-            .map_err(|_| "Das Antragsdatum ist ungültig.".to_owned())?;
-    let optional = |value: String| (!value.trim().is_empty()).then_some(value);
-    let personal = PdfPersonalDetails {
-        first_name: personal.first_name,
-        last_name: personal.last_name,
-        address: optional(personal.address),
-        department: optional(personal.department),
-        personnel_number: optional(personal.personnel_number),
-        class_name: optional(personal.class_name),
-    };
-    let data = prepare_request_pdf(input, personal, application_date)
-        .map_err(|error| error.to_string())?;
-    let selected = rfd::AsyncFileDialog::new()
-        .set_title("Urlaubsantrag als PDF speichern")
-        .add_filter("PDF", &["pdf"])
-        .set_file_name(file_name)
-        .save_file()
-        .await;
-    let Some(file) = selected else {
-        return Ok(None);
-    };
-    let path = file.path().to_path_buf();
-    let result = tauri::async_runtime::spawn_blocking(move || export_pdf_at_path(data, &path))
-        .await
-        .map_err(|error| format!("PDF-Export konnte nicht abgeschlossen werden: {error}"))??;
-    Ok(Some(result))
 }
 
 #[tauri::command]
@@ -295,16 +217,18 @@ fn path_text(path: &std::path::Path) -> Result<String, String> {
 fn export_stored_request_at_path(
     state: &AppDatabase,
     request_id: &str,
-    data: urlaubstool_application::PdfRequestData,
+    application_date: chrono::NaiveDate,
     path: &std::path::Path,
 ) -> Result<RequestDto, String> {
-    let shown = path_text(path)?;
-    urlaubstool_storage::export_pdf_to_new(&data, path).map_err(|error| error.to_string())?;
     with_database(state, |database| {
-        urlaubstool_api::record_request_export(database, request_id, path, chrono::Utc::now())
-    })
-    .map_err(|error| {
-        format!("Das PDF wurde unter {shown} gespeichert, aber der Export konnte nicht am Antrag vermerkt werden: {error}")
+        urlaubstool_api::export_stored_request_pdf(
+            database,
+            &PdfFileStorage,
+            request_id,
+            application_date,
+            path,
+            chrono::Utc::now(),
+        )
     })
 }
 
@@ -340,22 +264,55 @@ async fn export_request_pdf(
     application_date: String,
 ) -> Result<Option<RequestDto>, String> {
     let application_date = parse_local_date(&application_date, "Das Antragsdatum")?;
-    let data = with_database(&state, |database| {
-        urlaubstool_api::prepare_stored_request_pdf(database, &request_id, application_date)
+    let request = with_database(&state, |database| {
+        urlaubstool_api::load_request(database, &request_id)
     })?;
     let selected = rfd::AsyncFileDialog::new()
         .set_title("Urlaubsantrag als PDF speichern")
         .add_filter("PDF", &["pdf"])
         .set_file_name(format!(
             "Urlaubsantrag_{}_bis_{}.pdf",
-            data.start_date, data.end_date
+            request.start_date, request.end_date
         ))
         .save_file()
         .await;
     let Some(file) = selected else {
         return Ok(None);
     };
-    export_stored_request_at_path(&state, &request_id, data, file.path()).map(Some)
+    export_stored_request_at_path(&state, &request_id, application_date, file.path()).map(Some)
+}
+
+#[tauri::command]
+async fn create_request_pdf(
+    state: tauri::State<'_, AppDatabase>,
+    input: CreateRequestInput,
+    application_date: String,
+) -> Result<Option<RequestDto>, String> {
+    let application_date = parse_local_date(&application_date, "Das Antragsdatum")?;
+    let file_name = format!(
+        "Urlaubsantrag_{}_bis_{}.pdf",
+        input.start_date, input.end_date
+    );
+    let selected = rfd::AsyncFileDialog::new()
+        .set_title("Urlaubsantrag als PDF speichern")
+        .add_filter("PDF", &["pdf"])
+        .set_file_name(file_name)
+        .save_file()
+        .await;
+    let Some(file) = selected else {
+        return Ok(None);
+    };
+    with_database(&state, |database| {
+        urlaubstool_api::create_request_with_pdf(
+            database,
+            &PdfFileStorage,
+            input,
+            application_date,
+            file.path(),
+            chrono::Utc::now(),
+        )
+    })
+    .map(Some)
 }
 
 #[tauri::command]
@@ -739,12 +696,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             app_version,
             calculate_vacation,
-            export_vacation_pdf,
             load_state,
             save_settings,
             create_request,
             change_request_status,
             export_request_pdf,
+            create_request_pdf,
             create_backup,
             restore_backup,
             import_school_holidays,
@@ -888,71 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn req_pdf_003_desktop_export_recalculates_and_never_overwrites() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        // Zeitstempel allein sind bei parallel laufenden Tests nicht eindeutig.
-        static NEXT_TEST_DIRECTORY: std::sync::atomic::AtomicU64 =
-            std::sync::atomic::AtomicU64::new(0);
-        let unique = format!(
-            "{unique}-{}",
-            NEXT_TEST_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let directory = std::env::temp_dir().join(format!(
-            "urlaubstool-tauri-pdf-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join("antrag.pdf");
-        let personal = || urlaubstool_application::PdfPersonalDetails {
-            first_name: "Änne".into(),
-            last_name: "Müller".into(),
-            address: Some("Musterweg 1, 12345 Ort".into()),
-            department: None,
-            personnel_number: None,
-            class_name: None,
-        };
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
-        let mut request = input("2026-03-16", "2026-03-20");
-        request.aza_dates = vec!["2026-03-18".into()];
-        let result = export_pdf_at_path(
-            prepare_request_pdf(
-                to_application_input(request, Default::default()),
-                personal(),
-                today,
-            )
-            .unwrap(),
-            &path,
-        )
-        .unwrap();
-        assert_eq!(result.requested_half_units, 8);
-        let original = std::fs::read(&path).unwrap();
-        assert!(original.starts_with(b"%PDF-"));
-        assert!(export_pdf_at_path(
-            prepare_request_pdf(
-                to_application_input(input("2026-03-16", "2026-03-20"), Default::default()),
-                personal(),
-                today
-            )
-            .unwrap(),
-            &path
-        )
-        .is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        let invalid = directory.join("invalid.pdf");
-        assert!(prepare_request_pdf(
-            to_application_input(input("2026-12-31", "2027-01-04"), Default::default()),
-            personal(),
-            today
-        )
-        .is_err());
-        assert!(!invalid.exists());
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
     fn req_diag_003_unavailable_database_is_reported_by_every_data_command() {
         let state = AppDatabase(Mutex::new(open_database(Err("kein Ordner".into()))));
         let message =
@@ -1049,7 +941,6 @@ mod tests {
                     end_half_day: false,
                     aza_dates: vec![],
                     expected_half_units: 10,
-                    export_path: None,
                 },
                 chrono::Utc::now(),
             )
@@ -1063,18 +954,14 @@ mod tests {
         let directory = temporary_directory("history-export");
         let state = configured_state(&directory);
         let date = parse_local_date("2026-03-02", "Datum").unwrap();
-        let data = with_database(&state, |database| {
-            urlaubstool_api::prepare_stored_request_pdf(database, "a", date)
-        })
-        .unwrap();
         let path = directory.join("antrag.pdf");
-        let updated = export_stored_request_at_path(&state, "a", data.clone(), &path).unwrap();
+        let updated = export_stored_request_at_path(&state, "a", date, &path).unwrap();
         assert_eq!(updated.status, "Exportiert");
         assert_eq!(updated.export_path.as_deref(), path.to_str());
         assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF-"));
         // Eine vorhandene Datei wird nie überschrieben und nichts wird vermerkt.
         let before = std::fs::read(&path).unwrap();
-        assert!(export_stored_request_at_path(&state, "a", data, &path).is_err());
+        assert!(export_stored_request_at_path(&state, "a", date, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let state_now =
             with_database(&state, |database| urlaubstool_api::load_state(database)).unwrap();

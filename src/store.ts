@@ -115,7 +115,7 @@ export function createDesktopStore(rawCall: Call) {
         vocationalSchoolWeek: [...(settings.vocationalSchoolWeek ?? NO_VOCATIONAL_SCHOOL)],
       },
     })),
-    createRequest: (draft: DraftRequest, expectedHalfUnits: number, requestId: string, exportPath?: string) =>
+    createRequest: (draft: DraftRequest, expectedHalfUnits: number, requestId: string) =>
       attempt(() => call<RequestRecord>("create_request", {
         input: {
           requestId,
@@ -125,8 +125,20 @@ export function createDesktopStore(rawCall: Call) {
           endHalfDay: draft.endHalfDay,
           azaDates: [...draft.azaDates],
           expectedHalfUnits,
-          ...(exportPath ? { exportPath } : {}),
         },
+      })),
+    createRequestPdf: (draft: DraftRequest, expectedHalfUnits: number, requestId: string, applicationDate: string) =>
+      attempt(() => call<RequestRecord | null>("create_request_pdf", {
+        input: {
+          requestId,
+          startDate: draft.startDate,
+          endDate: draft.endDate,
+          startHalfDay: draft.startHalfDay,
+          endHalfDay: draft.endHalfDay,
+          azaDates: [...draft.azaDates],
+          expectedHalfUnits,
+        },
+        applicationDate,
       })),
     changeStatus: (requestId: string, status: RequestStatus, rejectionReason?: string) =>
       attempt(() => call<RequestRecord>("change_request_status", { requestId, status, rejectionReason: rejectionReason?.trim() || null })),

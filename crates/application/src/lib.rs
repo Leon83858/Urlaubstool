@@ -18,9 +18,12 @@ pub use migration::{
     MigratedStatusEvent, MigrationRepository, RequestStatus,
 };
 pub use pdf::{
-    prepare_request_pdf, render_request_pdf, PdfDay, PdfError, PdfPersonalDetails, PdfRequestData,
+    prepare_request_pdf, prepare_request_pdf_from_calculation, render_request_pdf, PdfDay,
+    PdfError, PdfPersonalDetails, PdfRequestData,
 };
-pub use repository::{ApplicationRepository, BackupRepository, CalendarRepository};
+pub use repository::{
+    ApplicationRepository, BackupRepository, CalendarRepository, PdfFileRepository,
+};
 pub use requests::{
     approved_half_units, ensure_approval_within_entitlement, ApprovalExceedsEntitlement,
     DraftRequest, ExportRecord, RequestRepository, StatusEvent, StoredRequest,

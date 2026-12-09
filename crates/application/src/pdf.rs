@@ -1,4 +1,4 @@
-use crate::{calculate_vacation, VacationCalculationInput};
+use crate::{calculate_vacation, VacationCalculationInput, VacationCalculationOutput};
 use chrono::{Datelike, NaiveDate, Weekday};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::HashMap;
@@ -81,11 +81,6 @@ pub fn prepare_request_pdf(
     personal: PdfPersonalDetails,
     application_date: NaiveDate,
 ) -> Result<PdfRequestData, PdfError> {
-    if personal.first_name.trim().is_empty() || personal.last_name.trim().is_empty() {
-        return Err(PdfError::InvalidData(
-            "Vor- und Nachname sind erforderlich.".into(),
-        ));
-    }
     let start_date = NaiveDate::parse_from_str(&input.start_date, "%Y-%m-%d")
         .map_err(|error| PdfError::InvalidData(error.to_string()))?;
     let end_date = NaiveDate::parse_from_str(&input.end_date, "%Y-%m-%d")
@@ -93,6 +88,31 @@ pub fn prepare_request_pdf(
     let start_half_day = input.start_half_day;
     let end_half_day = input.end_half_day;
     let result = calculate_vacation(input).map_err(PdfError::InvalidData)?;
+    prepare_request_pdf_from_calculation(
+        result,
+        start_date,
+        end_date,
+        start_half_day,
+        end_half_day,
+        personal,
+        application_date,
+    )
+}
+
+pub fn prepare_request_pdf_from_calculation(
+    result: VacationCalculationOutput,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    start_half_day: bool,
+    end_half_day: bool,
+    personal: PdfPersonalDetails,
+    application_date: NaiveDate,
+) -> Result<PdfRequestData, PdfError> {
+    if personal.first_name.trim().is_empty() || personal.last_name.trim().is_empty() {
+        return Err(PdfError::InvalidData(
+            "Vor- und Nachname sind erforderlich.".into(),
+        ));
+    }
     if !result.errors.is_empty() || result.requested_half_units == 0 {
         return Err(PdfError::InvalidData(if result.errors.is_empty() {
             "Der Antrag enthält keine Urlaubstage.".into()

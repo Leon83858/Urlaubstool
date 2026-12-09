@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 pub use urlaubstool_application::CalendarDayOutput;
 use urlaubstool_application::{
     approved_half_units, calculate_vacation, calendar_year as application_calendar_year,
-    ensure_approval_within_entitlement, prepare_request_pdf, validate_status_transition,
-    ApplicationRepository, ApprovalExceedsEntitlement, DraftRequest, ExportRecord, PdfError,
+    ensure_approval_within_entitlement, prepare_request_pdf, prepare_request_pdf_from_calculation,
+    render_request_pdf, validate_status_transition, ApplicationRepository,
+    ApprovalExceedsEntitlement, DraftRequest, ExportRecord, PdfError, PdfFileRepository,
     PdfPersonalDetails, PdfRequestData, RequestStatus, SchoolBreakRecord, SchoolHolidayImport,
     StoredRequest, StudentCalendar, UserSettings, VacationCalculationInput,
+    VacationCalculationOutput,
 };
 use urlaubstool_holidays::{parse_kmk_ics, GermanState};
 
@@ -185,9 +187,6 @@ pub struct CreateRequestInput {
     pub aza_dates: Vec<String>,
     /// Verbrauch aus der Vorschau; weicht die Neuberechnung ab, wird nichts gespeichert.
     pub expected_half_units: u32,
-    /// Pfad einer bereits geschriebenen PDF-Datei, falls der Antrag exportiert wurde.
-    #[serde(default)]
-    pub export_path: Option<String>,
 }
 
 fn timestamp(value: DateTime<Utc>) -> String {
@@ -294,6 +293,13 @@ fn find_request(
         .find(|request| request.request_id == request_id)
         .ok_or_else(|| invalid(&format!("Der Antrag {request_id:?} wurde nicht gefunden.")))?;
     request_dto(database, request)
+}
+
+pub fn load_request(
+    database: &impl ApplicationRepository,
+    request_id: &str,
+) -> Result<RequestDto, ApiError> {
+    find_request(database, request_id)
 }
 
 /// Einstellungen und alle Anträge, gelöschte getrennt (REQ-DATA-002).
@@ -607,19 +613,20 @@ pub fn save_settings(
     Ok(settings_dto(&settings))
 }
 
-/// Berechnet den Antrag mit den gespeicherten Einstellungen neu und legt ihn an.
-pub fn create_request(
-    database: &mut impl ApplicationRepository,
+struct PreparedRequest {
+    draft: DraftRequest,
+    settings: UserSettings,
+    calculation: VacationCalculationOutput,
+}
+
+fn prepare_request(
+    database: &impl ApplicationRepository,
     input: CreateRequestInput,
     now: DateTime<Utc>,
-) -> Result<RequestDto, ApiError> {
+) -> Result<PreparedRequest, ApiError> {
     if input.request_id.trim().is_empty() {
         return Err(invalid("Dem Antrag fehlt eine Kennung."));
     }
-    let export_path = match input.export_path.as_deref().map(str::trim) {
-        Some("") => return Err(invalid("Der Exportpfad ist leer.")),
-        other => other.map(str::to_owned),
-    };
     let settings = repository_result(database.load_settings())?
         .ok_or_else(|| invalid("Bitte zuerst die Einstellungen speichern."))?;
     let federal_state = settings
@@ -679,13 +686,98 @@ pub fn create_request(
         created_at_utc: now,
         aza_dates,
     };
-    let export = export_path.map(|path| ExportRecord {
-        file_path: Path::new(&path).to_path_buf(),
+    Ok(PreparedRequest {
+        draft,
+        settings,
+        calculation,
+    })
+}
+
+/// Berechnet den Antrag mit den gespeicherten Einstellungen neu und legt ihn an.
+pub fn create_request(
+    database: &mut impl ApplicationRepository,
+    input: CreateRequestInput,
+    now: DateTime<Utc>,
+) -> Result<RequestDto, ApiError> {
+    let prepared = prepare_request(database, input, now)?;
+    repository_result(database.create_draft_with_export(&prepared.draft, None))?;
+    find_request(database, &prepared.draft.request_id)
+}
+
+fn pdf_personal_details(settings: &UserSettings) -> PdfPersonalDetails {
+    let optional = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    PdfPersonalDetails {
+        first_name: settings.first_name.clone(),
+        last_name: settings.last_name.clone(),
+        address: optional(&settings.address),
+        department: optional(&settings.department),
+        personnel_number: optional(&settings.personnel_number),
+        class_name: optional(&settings.class_name),
+    }
+}
+
+fn compensate_pdf_file(
+    pdf_files: &impl PdfFileRepository,
+    path: &Path,
+    operation_error: ApiError,
+) -> ApiError {
+    match pdf_files.remove_new_pdf(path) {
+        Ok(()) => ApiError::Repository(format!(
+            "{operation_error} Die neu erstellte PDF-Datei wurde entfernt."
+        )),
+        Err(cleanup_error) => ApiError::Repository(format!(
+            "{operation_error} Die PDF-Datei unter {} konnte nicht entfernt werden: {cleanup_error}",
+            path.display()
+        )),
+    }
+}
+
+/// Erstellt PDF und Antrag aus genau einer Backend-Berechnung.
+pub fn create_request_with_pdf(
+    database: &mut impl ApplicationRepository,
+    pdf_files: &impl PdfFileRepository,
+    input: CreateRequestInput,
+    application_date: NaiveDate,
+    destination: &Path,
+    now: DateTime<Utc>,
+) -> Result<RequestDto, ApiError> {
+    let path_text = destination
+        .to_str()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| invalid("Der Exportpfad kann nicht gespeichert werden."))?;
+    let prepared = prepare_request(database, input, now)?;
+    let pdf_data = prepare_request_pdf_from_calculation(
+        prepared.calculation,
+        prepared.draft.start_date,
+        prepared.draft.end_date,
+        prepared.draft.start_half_day,
+        prepared.draft.end_half_day,
+        pdf_personal_details(&prepared.settings),
+        application_date,
+    )?;
+    let contents = render_request_pdf(&pdf_data)?;
+    pdf_files
+        .write_pdf_to_new(destination, &contents)
+        .map_err(repository_error)?;
+    let export = ExportRecord {
+        file_path: Path::new(path_text).to_path_buf(),
         content_sha256: None,
         exported_at_utc: now,
-    });
-    repository_result(database.create_draft_with_export(&draft, export.as_ref()))?;
-    find_request(database, &input.request_id)
+    };
+    if let Err(error) = database.create_draft_with_export(&prepared.draft, Some(&export)) {
+        return Err(compensate_pdf_file(
+            pdf_files,
+            destination,
+            repository_error(error),
+        ));
+    }
+    find_request(database, &prepared.draft.request_id)
 }
 
 /// Statuswechsel aus der Historie. „Exportiert“ entsteht nur durch einen Export.
@@ -852,14 +944,31 @@ pub fn prepare_stored_request_pdf(
     Ok(data)
 }
 
-/// Hält eine geschriebene PDF-Datei für einen gespeicherten Antrag fest.
-pub fn record_request_export(
+/// Schreibt ein bestehendes Antrags-PDF und vermerkt es über den Repository-Port.
+pub fn export_stored_request_pdf(
     database: &mut impl ApplicationRepository,
+    pdf_files: &impl PdfFileRepository,
     request_id: &str,
-    file_path: &Path,
+    application_date: NaiveDate,
+    destination: &Path,
     now: DateTime<Utc>,
 ) -> Result<RequestDto, ApiError> {
-    repository_result(database.record_export(request_id, file_path, None, now))?;
+    let path_text = destination
+        .to_str()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| invalid("Der Exportpfad kann nicht gespeichert werden."))?;
+    let data = prepare_stored_request_pdf(database, request_id, application_date)?;
+    let contents = render_request_pdf(&data)?;
+    pdf_files
+        .write_pdf_to_new(destination, &contents)
+        .map_err(repository_error)?;
+    if let Err(error) = database.record_export(request_id, Path::new(path_text), None, now) {
+        return Err(compensate_pdf_file(
+            pdf_files,
+            destination,
+            repository_error(error),
+        ));
+    }
     find_request(database, request_id)
 }
 
@@ -1297,7 +1406,22 @@ pub fn import_legacy_file(
 mod tests {
     use super::*;
     use urlaubstool_application::RequestRepository;
-    use urlaubstool_storage::Database;
+    use urlaubstool_storage::{Database, PdfFileStorage};
+
+    fn temporary_pdf_directory() -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "urlaubstool-api-pdf-{}-{unique}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        directory
+    }
 
     #[test]
     fn req_dom_002_settings_accept_the_full_u32_half_unit_range() {
@@ -1323,6 +1447,158 @@ mod tests {
                 .annual_entitlement_half_units,
             u32::MAX
         );
+    }
+
+    #[test]
+    fn req_pdf_003_create_request_pdf_saves_file_and_export_record_together() {
+        let directory = temporary_pdf_directory();
+        let path = directory.join("antrag.pdf");
+        let mut database = Database::open_in_memory().unwrap();
+        database
+            .save_settings(&UserSettings {
+                first_name: "Ada".into(),
+                last_name: "Lovelace".into(),
+                annual_entitlement_half_units: 60,
+                federal_state_code: Some("NW".into()),
+                workday_mask: 0b001_1111,
+                ..UserSettings::default()
+            })
+            .unwrap();
+        let now = Utc::now();
+        let request = create_request_with_pdf(
+            &mut database,
+            &PdfFileStorage,
+            CreateRequestInput {
+                request_id: "pdf-request".into(),
+                start_date: "2026-03-16".into(),
+                end_date: "2026-03-20".into(),
+                start_half_day: false,
+                end_half_day: false,
+                aza_dates: vec![],
+                expected_half_units: 10,
+            },
+            NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+            &path,
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(request.status, "Exportiert");
+        assert_eq!(request.export_path.as_deref(), path.to_str());
+        assert_eq!(
+            request.exported_at_utc.as_deref(),
+            Some(timestamp(now).as_str())
+        );
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF-"));
+        let state = load_state(&database).unwrap();
+        assert_eq!(state.requests.len(), 1);
+        assert_eq!(state.requests[0].status_events.len(), 2);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn req_pdf_003_failed_request_commit_removes_the_new_pdf() {
+        let directory = temporary_pdf_directory();
+        let path = directory.join("antrag.pdf");
+        let mut database = Database::open_in_memory().unwrap();
+        database
+            .save_settings(&UserSettings {
+                first_name: "Ada".into(),
+                last_name: "Lovelace".into(),
+                annual_entitlement_half_units: 60,
+                federal_state_code: Some("NW".into()),
+                workday_mask: 0b001_1111,
+                ..UserSettings::default()
+            })
+            .unwrap();
+        let now = Utc::now();
+        let request = || CreateRequestInput {
+            request_id: "duplicate-request".into(),
+            start_date: "2026-03-16".into(),
+            end_date: "2026-03-20".into(),
+            start_half_day: false,
+            end_half_day: false,
+            aza_dates: vec![],
+            expected_half_units: 10,
+        };
+        create_request(&mut database, request(), now).unwrap();
+        let error = create_request_with_pdf(
+            &mut database,
+            &PdfFileStorage,
+            request(),
+            NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+            &path,
+            now,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("PDF-Datei wurde entfernt"), "{error}");
+        assert!(!path.exists());
+        let state = load_state(&database).unwrap();
+        assert_eq!(state.requests.len(), 1);
+        assert_eq!(state.requests[0].status, "Entwurf");
+        assert_eq!(state.requests[0].status_events.len(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn req_pdf_003_failed_existing_export_record_removes_the_new_pdf() {
+        let directory = temporary_pdf_directory();
+        let path = directory.join("antrag.pdf");
+        let mut database = Database::open_in_memory().unwrap();
+        database
+            .save_settings(&UserSettings {
+                first_name: "Ada".into(),
+                last_name: "Lovelace".into(),
+                annual_entitlement_half_units: 60,
+                federal_state_code: Some("NW".into()),
+                workday_mask: 0b001_1111,
+                ..UserSettings::default()
+            })
+            .unwrap();
+        let now = Utc::now();
+        create_request(
+            &mut database,
+            CreateRequestInput {
+                request_id: "existing-request".into(),
+                start_date: "2026-03-16".into(),
+                end_date: "2026-03-20".into(),
+                start_half_day: false,
+                end_half_day: false,
+                aza_dates: vec![],
+                expected_half_units: 10,
+            },
+            now,
+        )
+        .unwrap();
+        database
+            .with_transaction(|transaction| {
+                transaction.execute_batch(
+                    "CREATE TRIGGER reject_export_record
+                     BEFORE INSERT ON export_records
+                     BEGIN SELECT RAISE(ABORT, 'simulated export failure'); END;",
+                )
+            })
+            .unwrap();
+        let error = export_stored_request_pdf(
+            &mut database,
+            &PdfFileStorage,
+            "existing-request",
+            NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+            &path,
+            now,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("PDF-Datei wurde entfernt"), "{error}");
+        assert!(!path.exists());
+        let state = load_state(&database).unwrap();
+        assert_eq!(state.requests[0].status, "Entwurf");
+        assert_eq!(state.requests[0].status_events.len(), 1);
+        assert_eq!(state.requests[0].export_path, None);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -6,7 +6,6 @@ import { describeDay, type DayDetail } from "./day-details";
 import { addAzaDate, retainAzaDates } from "./aza";
 import { formatHalfUnits, parseHalfUnits } from "./half-units";
 import { appendStatusEvent, approvedHalfUnits, countsAsApproved, createRequestRecord, readVersionedRequests, type DraftRequest, type RequestRecord, type RequestStatus } from "./requests";
-import { runPdfExport, type PdfReceipt } from "./pdf-flow";
 import { formatGermanDate, parseGermanDate } from "./dates";
 import { THEME_KEY, THEME_OPTIONS, parseThemePreference, resolveTheme, type Theme, type ThemePreference } from "./theme";
 import { CALENDAR_LEGEND, DEFAULT_CALENDAR_COLORS, DEFAULT_DARK_CALENDAR_COLORS, azaDatesOf, dayCategories, describeCalendarDay, parseCalendarColors, requestMarksByDate, type CalendarColors, type CalendarDay } from "./calendar";
@@ -218,17 +217,30 @@ function App() {
     else setDesktopError(`Einstellungen konnten nicht gespeichert werden: ${result.error}`);
   };
 
-  const addRequest = async (draft: DraftRequest, requestedHalfUnits: number, exportPath?: string): Promise<string | null> => {
+  const addRequest = async (draft: DraftRequest, requestedHalfUnits: number): Promise<string | null> => {
     if (desktop) {
       if (desktopUnavailable) return desktopUnavailable;
-      const result = await desktopStore.createRequest(draft, requestedHalfUnits, crypto.randomUUID(), exportPath);
+      const result = await desktopStore.createRequest(draft, requestedHalfUnits, crypto.randomUUID());
       if (!result.ok) return result.error;
       applyUpdate(result.value);
       return null;
     }
     if (loadedRequests.error || loadedSettings.error || settingsWriteError || requestsWriteError) return "Lokale Daten sind nicht verfügbar.";
-    const nextRequest = createRequestRecord(draft, requestedHalfUnits, crypto.randomUUID(), new Date().toISOString(), exportPath);
+    const nextRequest = createRequestRecord(draft, requestedHalfUnits, crypto.randomUUID(), new Date().toISOString());
     return persistRequests([nextRequest, ...requests]);
+  };
+
+  const addRequestWithPdf = async (draft: DraftRequest, requestedHalfUnits: number): Promise<StoreResult<RequestRecord | null>> => {
+    if (!desktop) return { ok: false, error: "PDF-Export ist nur in der Desktop-App verfügbar." };
+    if (desktopUnavailable) return { ok: false, error: desktopUnavailable };
+    const result = await desktopStore.createRequestPdf(
+      draft,
+      requestedHalfUnits,
+      crypto.randomUUID(),
+      toDateKey(new Date()),
+    );
+    if (result.ok && result.value) applyUpdate(result.value);
+    return result;
   };
 
   const updateRequestStatus = async (id: string, status: RequestStatus, rejectionReason?: string): Promise<string | null> => {
@@ -313,7 +325,7 @@ function App() {
 
         <ViewErrorBoundary onError={(text) => { if (desktop) desktopStore.recordError("ansicht", `${section}: ${text}`); }} resetKey={section}>
         {section === "Übersicht" && <Dashboard loadSummary={desktop ? desktopStore.yearSummary : null} requests={requests} settings={settings} onOpenHistory={() => setSection("Historie")} onOpenSettings={() => setSection("Einstellungen")} />}
-        {section === "Planung" && <Planning addRequest={addRequest} exporting={exporting} onExportingChange={setExporting} requests={requests} settings={settings} storageError={desktopUnavailable ?? loadedRequests.error ?? (loadedSettings.error || settingsWriteError || requestsWriteError ? "Lokale Daten sind nicht verfügbar." : null)} />}
+        {section === "Planung" && <Planning addRequest={addRequest} createRequestPdf={addRequestWithPdf} exporting={exporting} onExportingChange={setExporting} requests={requests} settings={settings} storageError={desktopUnavailable ?? loadedRequests.error ?? (loadedSettings.error || settingsWriteError || requestsWriteError ? "Lokale Daten sind nicht verfügbar." : null)} />}
         {section === "Kalender" && <CalendarView loadYear={desktop ? desktopStore.calendarYear : null} requests={requests} settings={settings} theme={theme} />}
         {section === "Historie" && <HistoryView deletedRequests={deletedRequests} desktop={desktop} onExport={exportStoredRequest} requests={requests} onStatusChange={updateRequestStatus} />}
         {section === "Einstellungen" && <SettingsView calendar={calendarStatus} onImportHolidays={desktop ? importSchoolHolidays : null} onSave={saveSettings} settings={settings} storageError={desktopUnavailable !== null || loadedSettings.error || settingsWriteError} />}
@@ -543,7 +555,7 @@ function Dashboard({
   );
 }
 
-function Planning({ addRequest, exporting, onExportingChange, requests, settings, storageError }: { addRequest: (draft: DraftRequest, requestedHalfUnits: number, exportPath?: string) => Promise<string | null>; exporting: boolean; onExportingChange: (value: boolean) => void; requests: RequestRecord[]; settings: Settings; storageError: string | null }) {
+function Planning({ addRequest, createRequestPdf, exporting, onExportingChange, requests, settings, storageError }: { addRequest: (draft: DraftRequest, requestedHalfUnits: number) => Promise<string | null>; createRequestPdf: (draft: DraftRequest, requestedHalfUnits: number) => Promise<StoreResult<RequestRecord | null>>; exporting: boolean; onExportingChange: (value: boolean) => void; requests: RequestRecord[]; settings: Settings; storageError: string | null }) {
   const [draft, setDraft] = useState<DraftRequest>({
     startDate: nextIsoDate(),
     endDate: nextIsoDate(7),
@@ -635,16 +647,15 @@ function Planning({ addRequest, exporting, onExportingChange, requests, settings
     onExportingChange(true);
     setExportMessage(null);
     try {
-      const result = await runPdfExport(
-        preview.requestedHalfUnits,
-        () => invoke<PdfReceipt | null>("export_vacation_pdf", {
-          input: JSON.parse(calculationKey),
-          personal: { firstName: settings.firstName, lastName: settings.lastName, address: settings.address ?? "", department: settings.department, personnelNumber: settings.personnelNumber ?? "", className: settings.className, applicationDate: toDateKey(new Date()) },
-        }),
-        (receipt) => addRequest(draft, receipt.requestedHalfUnits, receipt.path),
-      );
-      if (result.kind === "success") resetDraft();
-      setExportMessage(result);
+      const result = await createRequestPdf(draft, preview.requestedHalfUnits);
+      if (!result.ok) {
+        setExportMessage({ kind: "error", message: result.error });
+      } else if (result.value === null) {
+        setExportMessage({ kind: "cancelled", message: "PDF-Export abgebrochen." });
+      } else {
+        resetDraft();
+        setExportMessage({ kind: "success", message: `PDF gespeichert: ${result.value.exportPath ?? ""}` });
+      }
     } finally {
       onExportingChange(false);
     }
