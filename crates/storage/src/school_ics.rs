@@ -3,38 +3,64 @@ use std::io::{BufReader, Cursor};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use ical::{parser::ical::component::IcalEvent, IcalParser};
 
-use crate::GermanState;
+use urlaubstool_application::{
+    ParsedSchoolHolidayCalendar, SchoolBreakRecord, SchoolHolidayCalendarParser,
+};
+use urlaubstool_holidays::GermanState;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchoolBreak {
-    pub start_date: NaiveDate,
-    pub end_date_exclusive: NaiveDate,
-    pub summary: String,
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SchoolHolidayIcsParser;
+
+impl SchoolHolidayCalendarParser for SchoolHolidayIcsParser {
+    type Error = String;
+
+    fn parse_kmk_ics(
+        &self,
+        state_code: &str,
+        source_url: &str,
+        contents: &str,
+    ) -> Result<ParsedSchoolHolidayCalendar, Self::Error> {
+        let state = GermanState::from_code(state_code)
+            .ok_or_else(|| format!("Das gespeicherte Bundesland {state_code} ist unbekannt."))?;
+        let calendar = parse_kmk_ics(state, source_url, contents).map_err(|errors| {
+            errors
+                .iter()
+                .map(SchoolHolidayImportError::message)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })?;
+        Ok(ParsedSchoolHolidayCalendar {
+            source_url: calendar.source_url,
+            latest_event_stamp_utc: calendar.latest_event_stamp_utc,
+            breaks: calendar
+                .breaks
+                .into_iter()
+                .map(|break_| SchoolBreakRecord {
+                    start_date: break_.start_date,
+                    end_date_exclusive: break_.end_date_exclusive,
+                    summary: break_.summary,
+                })
+                .collect(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchoolHolidayCalendar {
-    pub state: GermanState,
-    pub source_url: String,
-    pub fetched_at_utc: DateTime<Utc>,
-    pub latest_event_stamp_utc: Option<DateTime<Utc>>,
+struct SchoolBreak {
+    start_date: NaiveDate,
+    end_date_exclusive: NaiveDate,
+    summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SchoolHolidayCalendar {
+    source_url: String,
+    latest_event_stamp_utc: Option<DateTime<Utc>>,
     breaks: Vec<SchoolBreak>,
 }
 
-impl SchoolHolidayCalendar {
-    pub fn breaks(&self) -> &[SchoolBreak] {
-        &self.breaks
-    }
-
-    pub fn is_school_vacation(&self, date: NaiveDate) -> bool {
-        self.breaks
-            .iter()
-            .any(|break_| date >= break_.start_date && date < break_.end_date_exclusive)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SchoolHolidayImportError {
+enum SchoolHolidayImportError {
     NonKmkSource,
     InvalidIcal(String),
     NoEvents,
@@ -67,7 +93,7 @@ pub enum SchoolHolidayImportError {
 }
 
 impl SchoolHolidayImportError {
-    pub fn message(&self) -> String {
+    fn message(&self) -> String {
         match self {
             Self::NonKmkSource => "Die Ferienquelle ist keine KMK-Adresse.".into(),
             Self::InvalidIcal(reason) => format!("Der iCalendar-Datensatz ist ungültig: {reason}"),
@@ -95,10 +121,9 @@ impl SchoolHolidayImportError {
     }
 }
 
-pub fn parse_kmk_ics(
+fn parse_kmk_ics(
     state: GermanState,
     source_url: impl Into<String>,
-    fetched_at_utc: DateTime<Utc>,
     contents: &str,
 ) -> Result<SchoolHolidayCalendar, Vec<SchoolHolidayImportError>> {
     let source_url = source_url.into();
@@ -151,9 +176,7 @@ pub fn parse_kmk_ics(
 
     breaks.sort_by_key(|break_| (break_.start_date, break_.end_date_exclusive));
     Ok(SchoolHolidayCalendar {
-        state,
         source_url,
-        fetched_at_utc,
         latest_event_stamp_utc,
         breaks,
     })
@@ -268,17 +291,9 @@ fn parse_utc_stamp(value: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::DateTime;
-
     use super::*;
 
     const KMK_SOURCE: &str = "https://www.kmk.org/service/ferienregelung/ferienkalender";
-
-    fn fetched_at() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-11-10T12:00:00+00:00")
-            .expect("valid test timestamp")
-            .to_utc()
-    }
 
     fn event(start: &str, end: &str, summary: &str) -> String {
         format!(
@@ -287,22 +302,16 @@ mod tests {
     }
 
     #[test]
-    fn req_hol_003_kmk_ics_keeps_source_fetch_and_event_stamp_metadata() {
+    fn req_hol_003_kmk_ics_keeps_source_and_event_stamp_metadata() {
         let contents = event(
             "20261223",
             "20270110",
             "Weihnachten - Baden-Württemberg - Ferien im Schuljahr 2026/2027",
         );
-        let calendar = parse_kmk_ics(
-            GermanState::BadenWuerttemberg,
-            KMK_SOURCE,
-            fetched_at(),
-            &contents,
-        )
-        .expect("valid KMK feed");
+        let calendar = parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, &contents)
+            .expect("valid KMK feed");
 
         assert_eq!(calendar.source_url, KMK_SOURCE);
-        assert_eq!(calendar.fetched_at_utc, fetched_at());
         assert_eq!(
             calendar.latest_event_stamp_utc,
             Some(
@@ -314,23 +323,23 @@ mod tests {
     }
 
     #[test]
-    fn req_hol_001_kmk_ics_uses_exclusive_end_date() {
+    fn req_hol_001_kmk_ics_preserves_exclusive_end_date() {
         let contents = event(
             "20261223",
             "20270110",
             "Weihnachten - Baden-Württemberg - Ferien im Schuljahr 2026/2027",
         );
-        let calendar = parse_kmk_ics(
-            GermanState::BadenWuerttemberg,
-            KMK_SOURCE,
-            fetched_at(),
-            &contents,
-        )
-        .expect("valid KMK feed");
+        let calendar = parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, &contents)
+            .expect("valid KMK feed");
 
-        assert!(calendar.is_school_vacation(NaiveDate::from_ymd_opt(2026, 12, 23).expect("date")));
-        assert!(calendar.is_school_vacation(NaiveDate::from_ymd_opt(2027, 1, 9).expect("date")));
-        assert!(!calendar.is_school_vacation(NaiveDate::from_ymd_opt(2027, 1, 10).expect("date")));
+        assert_eq!(
+            calendar.breaks[0].start_date,
+            NaiveDate::from_ymd_opt(2026, 12, 23).expect("date")
+        );
+        assert_eq!(
+            calendar.breaks[0].end_date_exclusive,
+            NaiveDate::from_ymd_opt(2027, 1, 10).expect("date")
+        );
     }
 
     #[test]
@@ -341,7 +350,7 @@ mod tests {
             "Weihnachten - Baden-Württemberg - Ferien im Schuljahr 2026/2027",
         );
         assert!(matches!(
-            parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, fetched_at(), &malformed),
+            parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, &malformed),
             Err(errors) if errors.contains(&SchoolHolidayImportError::InvalidDate { event: 1, property: "DTSTART" })
         ));
 
@@ -351,7 +360,7 @@ mod tests {
             "Weihnachten - Baden-Württemberg - Ferien im Schuljahr 2026/2027",
         );
         assert!(matches!(
-            parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, fetched_at(), &reversed),
+            parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, &reversed),
             Err(errors) if errors.contains(&SchoolHolidayImportError::InvalidRange { event: 1 })
         ));
     }
@@ -361,12 +370,7 @@ mod tests {
         let contents = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nDTSTART:20261223T090000\r\nDTEND:20261223T170000\r\nSUMMARY:Ferien - Baden-Württemberg\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
         assert!(matches!(
-            parse_kmk_ics(
-                GermanState::BadenWuerttemberg,
-                KMK_SOURCE,
-                fetched_at(),
-                contents,
-            ),
+            parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, contents),
             Err(errors) if errors.contains(&SchoolHolidayImportError::NonDateProperty {
                 event: 1,
                 property: "DTSTART",
@@ -385,10 +389,32 @@ mod tests {
             parse_kmk_ics(
                 GermanState::BadenWuerttemberg,
                 "https://calendar.invalid/holidays.ics",
-                fetched_at(),
                 &contents,
             ),
             Err(vec![SchoolHolidayImportError::NonKmkSource])
+        );
+    }
+
+    #[test]
+    fn req_hol_003_parser_port_returns_validated_calendar_facts() {
+        let contents = event(
+            "20261223",
+            "20270110",
+            "Weihnachten - Baden-Württemberg - Ferien im Schuljahr 2026/2027",
+        );
+        let parsed = SchoolHolidayIcsParser
+            .parse_kmk_ics("BW", KMK_SOURCE, &contents)
+            .expect("valid KMK feed");
+
+        assert_eq!(parsed.source_url, KMK_SOURCE);
+        assert_eq!(parsed.breaks.len(), 1);
+        assert_eq!(
+            parsed.breaks[0].start_date,
+            NaiveDate::from_ymd_opt(2026, 12, 23).expect("date")
+        );
+        assert_eq!(
+            parsed.breaks[0].end_date_exclusive,
+            NaiveDate::from_ymd_opt(2027, 1, 10).expect("date")
         );
     }
 }

@@ -21,3 +21,21 @@ pub struct SchoolHolidayImport {
     pub content_sha256: String,
     pub breaks: Vec<SchoolBreakRecord>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSchoolHolidayCalendar {
+    pub source_url: String,
+    pub latest_event_stamp_utc: Option<DateTime<Utc>>,
+    pub breaks: Vec<SchoolBreakRecord>,
+}
+
+pub trait SchoolHolidayCalendarParser {
+    type Error: std::fmt::Display;
+
+    fn parse_kmk_ics(
+        &self,
+        state_code: &str,
+        source_url: &str,
+        contents: &str,
+    ) -> Result<ParsedSchoolHolidayCalendar, Self::Error>;
+}

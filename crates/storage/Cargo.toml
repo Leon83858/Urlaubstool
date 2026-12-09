@@ -6,7 +6,9 @@ rust-version.workspace = true
 
 [dependencies]
 chrono.workspace = true
+ical.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 urlaubstool-application.workspace = true
+urlaubstool-holidays.workspace = true

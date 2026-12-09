@@ -62,22 +62,11 @@ function isCalendarDate(value: unknown): value is string {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-export function createRequestRecord(draft: DraftRequest, requestedHalfUnits: number, id: string, timestamp: string, exportPath?: string): RequestRecord {
-  const statusEvents: StatusEvent[] = [{ status: "Entwurf", occurredAtUtc: timestamp }];
-  if (exportPath) statusEvents.push({ status: "Exportiert", previousStatus: "Entwurf", occurredAtUtc: timestamp });
+export function createRequestRecord(draft: DraftRequest, requestedHalfUnits: number, id: string, timestamp: string): RequestRecord {
   return {
     id, ...draft, azaDates: [...draft.azaDates], requestedHalfUnits, calculationVersion: 1,
-    status: exportPath ? "Exportiert" : "Entwurf", createdAtUtc: timestamp, updatedAtUtc: timestamp,
-    ...(exportPath ? { exportPath, exportedAtUtc: timestamp } : {}), statusEvents,
-  };
-}
-
-export function appendStatusEvent(request: RequestRecord, status: RequestStatus, timestamp: string, rejectionReason?: string): RequestRecord {
-  const reason = rejectionReason?.trim();
-  const event: StatusEvent = { status, previousStatus: request.status, occurredAtUtc: timestamp, ...(reason ? { rejectionReason: reason } : {}) };
-  return {
-    ...request, status, updatedAtUtc: timestamp, statusEvents: [...(request.statusEvents ?? []), event],
-    ...(status === "Abgelehnt" && reason ? { rejectionReason: reason } : {}),
+    status: "Entwurf", createdAtUtc: timestamp, updatedAtUtc: timestamp,
+    statusEvents: [{ status: "Entwurf", occurredAtUtc: timestamp }],
   };
 }
 

@@ -12,7 +12,7 @@ use urlaubstool_application::{
     calculate_vacation as calculate_in_application, StudentCalendar, VacationCalculationInput,
     VacationDayOutput,
 };
-use urlaubstool_storage::{Database, PdfFileStorage};
+use urlaubstool_storage::{Database, PdfFileStorage, SchoolHolidayIcsParser};
 
 const DATABASE_FILE_NAME: &str = "urlaubstool.sqlite";
 
@@ -395,8 +395,9 @@ fn import_school_holidays_from_path(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let parser = SchoolHolidayIcsParser;
     with_database(state, |database| {
-        urlaubstool_api::import_school_holidays(database, &contents, &file_name, now)
+        urlaubstool_api::import_school_holidays(database, &parser, &contents, &file_name, now)
     })
 }
 

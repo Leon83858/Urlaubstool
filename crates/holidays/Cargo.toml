@@ -6,5 +6,4 @@ rust-version.workspace = true
 
 [dependencies]
 chrono.workspace = true
-ical.workspace = true
 urlaubstool-domain.workspace = true

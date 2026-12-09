@@ -21,7 +21,7 @@ Schulferien kommen aus lokal importierten KMK-ICS-Dateien.
 | Backend | Rust 2021, Workspace mit Domain-, Application-, API-, Holiday-, Migration- und Storage-Crates |
 | Persistenz | SQLite über `rusqlite`, versioniertes Schema |
 | Dokumente | PDF-Vorlage mit `lopdf`, lokaler Dateiexport |
-| Kalenderdaten | Rust-Feiertagsregeln, ICS-Parser |
+| Kalenderdaten | Rust-Feiertagsregeln, KMK-ICS-Parser in der Infrastructure |
 
 ## Architektur und Abhängigkeiten
 
@@ -50,9 +50,10 @@ flowchart LR
     Application["crates/application<br/>Services, PDF-Renderer,<br/>Repository-Ports"]
     Calculation["Vacation Calculation"]
     PdfGenerator["PDF-Aufbereitung und Renderer"]
-    Ports["Repository Ports<br/>Request, Settings, Calendar,<br/>Backup, Migration, PDF-Datei"]
+    Ports["Repository Ports<br/>RequestRepository inkl. Verlauf,<br/>Settings, Calendar, Backup, Migration,<br/>PDF-Datei"]
+    CalendarParserPort["SchoolHolidayCalendarParser<br/>Application Port"]
     Domain["crates/domain<br/>Fachregeln, Statusübergänge"]
-    Holidays["crates/holidays<br/>Feiertage, ICS-Parser"]
+    Holidays["crates/holidays<br/>Offline-Feiertagsregeln"]
     Migration["crates/migration<br/>Legacy-Vorschau und Import"]
     Application --> Calculation
     Application --> PdfGenerator
@@ -68,22 +69,27 @@ flowchart LR
     ExportRecords["export_records<br/>PDF-Pfad, Zeit, optionaler Hash"]
     PdfStorage["PDF-Dateiadapter<br/>crates/storage::PdfFileStorage"]
     PdfFiles[("Lokale PDF-Dateien")]
+    SchoolIcsParser["KMK-ICS-Parser<br/>crates/storage::SchoolHolidayIcsParser"]
     SqliteRepo --> Sqlite
     SqliteRepo --> ExportRecords
     ExportRecords --> Sqlite
     PdfStorage --> PdfFiles
+    SchoolIcsParser --> Holidays
   end
 
   Store -. "Tauri invoke" .-> Commands
   Commands -->|"Tauri Commands → Use Cases"| Api
   Commands -->|"Composition Root erzeugt"| SqliteRepo
   Commands -->|"stellt Dateiadapter bereit"| PdfStorage
+  Commands -->|"Composition Root stellt Parser bereit"| SchoolIcsParser
   Api --> Application
   Api --> Ports
+  Api --> CalendarParserPort
   Api --> Migration
   Migration --> Ports
   SqliteRepo -->|"implementiert"| Ports
   PdfStorage -->|"implementiert"| Ports
+  SchoolIcsParser -->|"implementiert"| CalendarParserPort
   Api -. "Port-Aufrufe am bereitgestellten Adapter" .-> SqliteRepo
   Api -. "PDF-Datei speichern / Rollback" .-> PdfStorage
   App --> History
@@ -93,11 +99,22 @@ Durchgezogene Pfeile zwischen Rust-Komponenten zeigen direkte
 Compile-Time-Abhängigkeiten; gestrichelte Pfeile zeigen UI- oder
 Port-Aufrufe zur Laufzeit. `crates/api` ist die Use-Case-Fassade und greift
 über Application-Ports auf Persistenz zu. `crates/application` stellt die
-Ports und fachlichen Services bereit; die API koordiniert diese Services mit
-den Ports. `crates/storage::Database` implementiert die SQLite-Ports und liegt
-in der Infrastructure Layer. `src-tauri` kennt `Database` nur am Composition
-Root, um den Adapter zu öffnen und bereitzustellen; Commands führen kein SQL
-aus. Domain und Application hängen nicht von SQLite oder Tauri ab.
+Repository-Ports und fachlichen Services bereit; die API koordiniert diese
+Services mit den Ports. `RequestRepository` umfasst Anträge,
+Statusereignisse und Exportnachweise; es gibt kein separates
+History-Repository. `crates/storage::Database` implementiert die SQLite-Ports
+und liegt in der Infrastructure Layer. `src-tauri` kennt `Database` nur am
+Composition Root, um den Adapter zu öffnen und bereitzustellen; Commands
+führen kein SQL aus. Domain und Application hängen nicht von SQLite oder
+Tauri ab.
+
+Der `SchoolHolidayCalendarParser` ist ein Application-Port. Die konkrete
+KMK-ICS-Implementierung liegt in `crates/storage` neben den anderen
+Infrastrukturadaptern. Sie liefert validierte Ferienzeiträume; die API
+persistiert diese über `CalendarRepository`. `crates/holidays` enthält nur
+Offline-Feiertagsregeln. Die Application-Schicht stellt Kalenderfakten bereit,
+während die Domain ausschließlich diese Fakten auf die fachlichen Urlaubsregeln
+anwendet.
 
 ### Modulverantwortlichkeiten
 
@@ -111,9 +128,9 @@ aus. Domain und Application hängen nicht von SQLite oder Tauri ab.
 | `crates/api` | DTOs, Eingabevalidierung, Use-Case-Koordination, geladener Persistenzkontext und Lifecycle-Aufrufe |
 | `crates/application` | Berechnungsabläufe, Repository-Ports, Request-/Settings-Modelle, PDF-Aufbereitung und Renderer |
 | `crates/domain` | Fachregeln für Urlaubstage, Halbtagseinheiten und Statuswechsel |
-| `crates/holidays` | Offline-Feiertagsregeln sowie Validierung und Parsing von KMK-ICS-Dateien |
+| `crates/holidays` | Offline-Feiertagsregeln und Bundesland-Codes |
 | `crates/migration` | Erkennung, Vorschau, Validierung und atomarer Commit von Legacy-Dateien |
-| `crates/storage` | SQLite-Schema und -Repository-Implementierungen, Transaktionen, Backups sowie PDF-Dateiadapter |
+| `crates/storage` | SQLite-Schema und -Repository-Implementierungen, Transaktionen, Backups, KMK-ICS-Parser sowie PDF-Dateiadapter |
 
 ## Application API und Persistence
 
@@ -131,9 +148,16 @@ aus. Domain und Application hängen nicht von SQLite oder Tauri ab.
 | `ApplicationRepository` | Zusammengesetzter Port für die API |
 | `PdfFileRepository` | PDF-Bytes auf einen neuen Dateipfad schreiben und bei fehlgeschlagenem DB-Commit entfernen |
 
+`RequestRepository` deckt auch den Statusverlauf und PDF-Exportnachweise ab;
+ein separates `HistoryRepository` existiert nicht und wird nicht benötigt.
+`SchoolHolidayCalendarParser` ist ein eigener Application-Port, aber kein
+Repository: Er validiert und normalisiert KMK-ICS-Eingaben, bevor die API die
+Ferien über `CalendarRepository` persistiert.
+
 `crates/storage::Database` implementiert die SQLite-Ports;
 `crates/storage::PdfFileStorage` implementiert `PdfFileRepository` für das
-Dateisystem. Repositoryfehler werden an der API-Grenze in einen API-Fehler
+Dateisystem und `crates/storage::SchoolHolidayIcsParser` implementiert den
+Parser-Port. Repositoryfehler werden an der API-Grenze in einen API-Fehler
 übersetzt; die Storage-Fehlerart wird nicht durch die Use Cases geleakt.
 `src-tauri/src/main.rs` öffnet und liefert die Adapter am Composition Root,
 führt aber weder SQL noch Repository-Operationen direkt aus.
@@ -185,10 +209,12 @@ Fachregeln vermieden. Der technische Wertebereich ist beidseitig `u32`
 den Maximalwert exakt und lehnt den nächsten vollen Tag ab, während die API
 denselben Maximalwert als Einstellung speichert.
 
-`holidays` stellt die Feiertage beziehungsweise ICS-Fakten bereit. Die Domain
-entscheidet nicht über Herkunft oder Parsing von Kalenderdateien, sondern
-wertet fachlich bereitgestellte Tagesinformationen aus. Das ICS-Enddatum wird
-als exklusiv behandelt.
+`holidays` liefert Offline-Feiertagsregeln. Der ICS-Parser in `storage`
+validiert Quelldaten, Datumstypen, Bundesland und Zeitraum und gibt
+Ferienzeiträume an die API zurück. Die Application-Schicht verbindet diese
+Daten mit Feiertagsfakten zu Kalenderfakten; die Domain kennt weder ICS noch
+die Herkunft der Daten und wendet ausschließlich die fachlichen Urlaubsregeln
+an. ICS-Enddaten bleiben exklusiv.
 
 ## Request Lifecycle
 
@@ -199,14 +225,17 @@ als exklusiv behandelt.
 und letzte Exportnachweise über `RequestRepository`; gelöschte Anträge werden
 getrennt an die Oberfläche geliefert. `HistoryView` wählt die aktive Liste,
 und `history.ts` filtert nach Jahr und Status sowie sortiert absteigend nach
-Startdatum. `requests.ts` liefert Request-Typen und gemeinsame Status-Helfer.
+Startdatum. `requests.ts` liefert Request-Typen und Datenkonvertierungen;
+Statuswechsel werden dort nicht erzeugt.
 Für leere Filterergebnisse zeigt die Ansicht einen passenden Leerzustand.
 
 Nach Statuswechsel und Export übernimmt `App.tsx` ausschließlich das vom
 Backend zurückgegebene Request-DTO (`applyRequestUpdate` /
 `applyDeletedUpdate`). Import und Wiederherstellung ersetzen den lokalen
 DesktopState mit dem Backend-Ergebnis. Frontend-Statusprüfungen steuern nur
-die verfügbaren Aktionen; der API-/Domain-Use-Case bleibt maßgeblich.
+die angebotenen UI-Aktionen; der API-/Domain-Use-Case bleibt maßgeblich.
+In der Browser-Vorschau sind Statusänderungen deaktiviert: Sie schreibt keine
+Statuswechsel und kann keine Desktop-Statusregeln umgehen.
 
 ### Erstellen und Exportieren
 
@@ -235,9 +264,9 @@ die verfügbaren Aktionen; der API-/Domain-Use-Case bleibt maßgeblich.
 Jeder persistente Statuswechsel läuft über `change_request_status` und wird in
 der API durch `domain::validate_transition` geprüft. Die Storage-Implementierung
 prüft den Übergang innerhalb der SQLite-Transaktion nochmals als
-Integritätsbarriere. Eine Statusänderung direkt aus dem Frontend ohne Backend-
-Use-Case ist nicht vorgesehen; `src/store.ts` ruft den Tauri-Command auf und
-übernimmt erst dessen Ergebnis.
+Integritätsbarriere. `src/store.ts` ruft den Tauri-Command auf und übernimmt
+erst dessen Ergebnis. Die Browser-Vorschau erlaubt keine Statusänderungen, da
+sie keinen Rust-Use-Case bereitstellt.
 
 | Ausgangsstatus | Erlaubte Übergänge |
 |---|---|
@@ -353,20 +382,18 @@ Schreibvorgang.
 
 ## Abgleich mit GitDiagram
 
-GitDiagram stellt aktuell eine automatisch erzeugte Übersicht mit 27
-Komponenten und 35 Verbindungen dar (Stand 9. Dezember 2026, 13:15 Uhr;
-23 Verbindungen mit ausgewiesener Evidenz). Dieser Stand stammt vom Commit
-vor den aktuellen PDF-Use-Case-Änderungen. Nach Veröffentlichung des Patches
-muss GitDiagram erneut regeneriert werden. Der Quellcode bleibt maßgeblich.
+Die zuletzt geprüfte externe GitDiagram-Generierung stammt vom
+9. Dezember 2026, 13:38 Uhr (24 Komponenten, 27 Verbindungen; 20 mit
+Evidenz). Sie zeigt noch den Stand vor dieser Bereinigung und muss nach deren
+Veröffentlichung erneut generiert werden. Der Quellcode bleibt maßgeblich.
 Bekannte Unterschiede beziehungsweise Interpretationsgrenzen:
 
 | GitDiagram-Aussage/Abdeckung | Tatsächlicher Quellcode | Einordnung |
 |---|---|---|
-| Die Beschreibung sagt, das Frontend validiere Settings und Request-Status. | Die UI prüft Eingaben und blendet nicht angebotene Aktionen aus (`settings.ts`, `history.ts`); maßgebliche Validierung und Statusübergänge liegen zusätzlich in `api` und `domain::validate_transition`. | UI-Prüfung ist UX-Schutz, keine Vertrauensgrenze. Das versionierte Mermaid-Diagramm benennt Backend und Domain als maßgebliche Schicht. |
-| `Legacy Migration[migration.rs]` verlinkt auf `crates/application/src/migration.rs`. | Diese Datei enthält Importmodelle und `MigrationRepository`; Parsing, Vorschau, Sicherung und Commit liegen im eigenen Crate `crates/migration` (`preview.rs`, `backup.rs`, `commit.rs`). | Der automatisch gezeichnete Knoten lässt die Crate-Grenze verschwimmen. `docs/architecture.md` zeigt `migration` separat. |
-| Die Grafik zeigt Verbindungen wie „uses database“ und „implemented by storage“, gruppiert aber die konkreten Adapter. | `src-tauri` erzeugt am Composition Root `Database` und `PdfFileStorage`; API-Use-Cases rufen Repository-Ports auf. `Database` implementiert die SQLite-Ports, `PdfFileStorage` den Dateisystem-Port. | Die automatische Grafik unterscheidet nicht zuverlässig zwischen Compile-Time-Abhängigkeit, Adapterbereitstellung und Port-Aufruf. Das versionierte Mermaid-Diagramm stellt diese Kanten getrennt dar. |
-| PDF-Generator, Exportnachweise und PDF-Dateispeicher sind nicht vollständig getrennt. | PDF-Aufbereitung/Renderer liegen in `crates/application`; `export_records` liegen in SQLite; `PdfFileStorage` schreibt PDF-Bytes ins Dateisystem. | Das generierte Bild ist eine Übersicht, kein vollständiger Use-Case-/Port-Plan. |
-| Browser-Vorschau und ihr `localStorage` sind im erzeugten Komponentenbild nicht vollständig sichtbar. | Die Browser-Vorschau ist eine alternative UI-Demonstration; die persistente Desktop-App nutzt SQLite über Tauri. | Kein fehlender Backend-Baustein; im versionierten Diagramm als Browser-Storage ausgewiesen. |
+| Die generierte Grafik fasst API- und Storage-Verbindungen zusammen und weist Repository-Ports nicht vollständig aus. | API-Use-Cases greifen über `ApplicationRepository` auf Ports zu; `Database` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports. | Das versionierte Mermaid-Diagramm zeigt Ports, Implementierungen und Composition-Root-Verbindungen getrennt. Es gibt kein separates History-Repository. |
+| Der ICS-Knoten verweist noch auf `crates/holidays/src/school_ics.rs`. | Der Parser liegt nach dieser Bereinigung in `crates/storage/src/school_ics.rs` und implementiert `SchoolHolidayCalendarParser`. | Die derzeit angezeigte Kante ist bis zur Neugenerierung veraltet. Feiertagsregeln bleiben in `crates/holidays`; die Domain wertet Kalenderfakten aus. |
+| PDF-Metadaten und Dateispeicher sind in der Grafik nicht vollständig getrennt. | PDF-Bytes liegen im Dateisystem; `export_records` speichert Pfad, Zeit und optionalen Hash in SQLite. Der Renderer liegt in `crates/application`. | `docs/architecture.md` zeigt Dateiadapter, Repository-Port und Metadatentabelle separat. |
+| Das Lifecycle-Bild könnte Frontend-Statusregeln als maßgeblich erscheinen lassen. | Desktop-Statuswechsel gehen über den Tauri-Command zum Rust-Use-Case; die Browser-Vorschau kann Status nicht ändern. | UI-Aktionsfilter sind keine Vertrauensgrenze; Domain und Storage validieren Übergänge. |
 
 `docs/architecture.md` enthält die versionierte Mermaid-Quelle für die
 Architekturübersicht. GitDiagram speichert seine generierte Darstellung

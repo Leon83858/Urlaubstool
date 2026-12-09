@@ -12,7 +12,10 @@ pub use calculation::{
     calculate_vacation, calendar_year, CalendarDayOutput, StudentCalendar,
     VacationCalculationInput, VacationCalculationOutput, VacationDayOutput,
 };
-pub use calendar::{SchoolBreakRecord, SchoolHolidayImport};
+pub use calendar::{
+    ParsedSchoolHolidayCalendar, SchoolBreakRecord, SchoolHolidayCalendarParser,
+    SchoolHolidayImport,
+};
 pub use migration::{
     ImportCommitReport, LegacyImportBatch, MigratedExportRecord, MigratedRequest,
     MigratedStatusEvent, MigrationRepository, RequestStatus,

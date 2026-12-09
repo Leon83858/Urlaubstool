@@ -4600,7 +4600,6 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "urlaubstool-application",
- "urlaubstool-holidays",
  "urlaubstool-migration",
  "urlaubstool-storage",
 ]
@@ -4646,7 +4645,6 @@ name = "urlaubstool-holidays"
 version = "2.0.0"
 dependencies = [
  "chrono",
- "ical",
  "urlaubstool-domain",
 ]
 
@@ -4668,10 +4666,12 @@ name = "urlaubstool-storage"
 version = "2.0.0"
 dependencies = [
  "chrono",
+ "ical",
  "rusqlite",
  "serde_json",
  "thiserror 2.0.21",
  "urlaubstool-application",
+ "urlaubstool-holidays",
 ]
 
 [[package]]

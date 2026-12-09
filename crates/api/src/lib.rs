@@ -15,11 +15,10 @@ use urlaubstool_application::{
     ensure_approval_within_entitlement, prepare_request_pdf, prepare_request_pdf_from_calculation,
     render_request_pdf, validate_status_transition, ApplicationRepository,
     ApprovalExceedsEntitlement, DraftRequest, ExportRecord, PdfError, PdfFileRepository,
-    PdfPersonalDetails, PdfRequestData, RequestStatus, SchoolBreakRecord, SchoolHolidayImport,
-    StoredRequest, StudentCalendar, UserSettings, VacationCalculationInput,
+    PdfPersonalDetails, PdfRequestData, RequestStatus, SchoolHolidayCalendarParser,
+    SchoolHolidayImport, StoredRequest, StudentCalendar, UserSettings, VacationCalculationInput,
     VacationCalculationOutput,
 };
-use urlaubstool_holidays::{parse_kmk_ics, GermanState};
 
 /// Seite des KMK-Ferienkalenders, von der die ICS-Dateien je Bundesland stammen (E2, ADR-0001).
 pub const KMK_FERIENKALENDER_URL: &str =
@@ -501,6 +500,7 @@ pub fn year_summary(
 
 pub fn import_school_holidays(
     database: &mut impl ApplicationRepository,
+    parser: &impl SchoolHolidayCalendarParser,
     contents: &[u8],
     file_name: &str,
     now: DateTime<Utc>,
@@ -516,20 +516,15 @@ pub fn import_school_holidays(
         .federal_state_code
         .clone()
         .ok_or_else(|| invalid("Bitte zuerst ein Bundesland auswählen."))?;
-    let state = GermanState::from_code(&code)
-        .ok_or_else(|| invalid("Das gespeicherte Bundesland ist unbekannt."))?;
     let text = std::str::from_utf8(contents.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(contents))
         .map_err(|_| invalid("Die Datei ist kein UTF-8-Text und damit keine KMK-ICS-Datei."))?;
-    let calendar = parse_kmk_ics(state, KMK_FERIENKALENDER_URL, now, text).map_err(|errors| {
-        ApiError::Invalid(format!(
-            "Der Ferienkalender wurde nicht übernommen: {}",
-            errors
-                .iter()
-                .map(|error| error.message())
-                .collect::<Vec<_>>()
-                .join(" ")
-        ))
-    })?;
+    let calendar = parser
+        .parse_kmk_ics(&code, KMK_FERIENKALENDER_URL, text)
+        .map_err(|error| {
+            ApiError::Invalid(format!(
+                "Der Ferienkalender wurde nicht übernommen: {error}"
+            ))
+        })?;
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(contents);
     let content_sha256 = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -538,25 +533,15 @@ pub fn import_school_holidays(
         .and_then(|name| name.to_str())
         .unwrap_or("Ferienkalender.ics")
         .to_owned();
-    repository_result(
-        database.replace_school_holidays(&SchoolHolidayImport {
-            state_code: code,
-            source_url: calendar.source_url.clone(),
-            file_name,
-            imported_at_utc: now,
-            latest_event_stamp_utc: calendar.latest_event_stamp_utc,
-            content_sha256,
-            breaks: calendar
-                .breaks()
-                .iter()
-                .map(|item| SchoolBreakRecord {
-                    start_date: item.start_date,
-                    end_date_exclusive: item.end_date_exclusive,
-                    summary: item.summary.clone(),
-                })
-                .collect(),
-        }),
-    )?;
+    repository_result(database.replace_school_holidays(&SchoolHolidayImport {
+        state_code: code,
+        source_url: calendar.source_url.clone(),
+        file_name,
+        imported_at_utc: now,
+        latest_event_stamp_utc: calendar.latest_event_stamp_utc,
+        content_sha256,
+        breaks: calendar.breaks,
+    }))?;
     calendar_status(database)
 }
 

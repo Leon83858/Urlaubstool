@@ -31,9 +31,10 @@ flowchart LR
     Application["Application Services<br/>crates/application"]
     Calculation["Vacation Calculation"]
     PdfGenerator["PDF-Aufbereitung und Renderer"]
-    Ports["Repository Ports<br/>Request, Settings, Calendar,<br/>Backup, Migration, PDF-Datei"]
+    Ports["Repository Ports<br/>RequestRepository inkl. Verlauf,<br/>Settings, Calendar, Backup, Migration,<br/>PDF-Datei"]
+    CalendarParserPort["SchoolHolidayCalendarParser<br/>Application Port"]
     Migration["Legacy-Parser und Commit<br/>crates/migration"]
-    Holidays["Feiertage und ICS<br/>crates/holidays"]
+    Holidays["Offline-Feiertagsregeln<br/>crates/holidays"]
     Domain["Domain-Regeln und Statusübergänge<br/>crates/domain"]
     Application --> Calculation
     Application --> PdfGenerator
@@ -49,22 +50,27 @@ flowchart LR
     ExportRecords["export_records<br/>PDF-Pfad, Zeit, optionaler Hash"]
     PdfFileStorage["PDF-Dateiadapter<br/>crates/storage::PdfFileStorage"]
     PdfFiles[("Lokale PDF-Dateien")]
+    SchoolIcsParser["KMK-ICS Parser<br/>crates/storage::SchoolHolidayIcsParser"]
     SqliteRepository --> SqliteFile
     SqliteRepository --> ExportRecords
     ExportRecords --> SqliteFile
     PdfFileStorage --> PdfFiles
+    SchoolIcsParser --> Holidays
   end
 
   Store -. "Tauri invoke" .-> Commands
   Commands -->|"Commands rufen Use Cases auf"| Api
   Commands -->|"Composition Root erzeugt Adapter"| SqliteRepository
   Commands -->|"stellt PDF-Adapter bereit"| PdfFileStorage
+  Commands -->|"Composition Root stellt Parser bereit"| SchoolIcsParser
   Api -->|"Use-Case-Koordination"| Application
   Api -->|"Antrags-, Settings- und Kalenderzugriffe"| Ports
+  Api -->|"ICS-Import über Parser-Port"| CalendarParserPort
   Api -->|"Vorschau und Import"| Migration
   Migration -->|"Import über Port"| Ports
   SqliteRepository -->|"implementiert"| Ports
   PdfFileStorage -->|"implementiert"| Ports
+  SchoolIcsParser -->|"implementiert"| CalendarParserPort
   Api -. "Port-Aufrufe am bereitgestellten Adapter" .-> SqliteRepository
   Api -. "PDF-Datei speichern / Rollback" .-> PdfFileStorage
   App -->|"zeigt Daten aus"| History
@@ -74,11 +80,21 @@ Durchgezogene Pfeile zwischen Rust-Komponenten zeigen direkte
 Compile-Time-Abhängigkeiten; gestrichelte Pfeile zeigen UI- oder
 Port-Aufrufe zur Laufzeit. `crates/api` ist die Use-Case-Fassade und greift
 über Application-Ports auf Persistenz zu. `crates/application` stellt die
-Ports und fachlichen Services bereit; die API koordiniert diese Services mit
-den Ports. Die konkrete SQLite-Implementierung liegt in `crates/storage`.
+Repository-Ports und fachlichen Services bereit; die API koordiniert diese
+Services mit den Ports. `RequestRepository` umfasst Anträge,
+Statusereignisse und Exportnachweise; es gibt kein separates
+History-Repository. Die konkrete SQLite-Implementierung liegt in `crates/storage`.
 `src-tauri` kennt `Database` nur am Composition Root, um den Adapter zu öffnen
 und bereitzustellen; Commands führen kein SQL aus. Domain und Application
 hängen nicht von SQLite oder Tauri ab.
+
+Der `SchoolHolidayCalendarParser` ist ein Application-Port. Die konkrete
+KMK-ICS-Implementierung liegt in `crates/storage` neben den anderen
+Infrastrukturadaptern. Sie liefert validierte Ferienzeiträume; die API
+persistiert diese über `CalendarRepository`. `crates/holidays` enthält nur
+Offline-Feiertagsregeln. Die Application-Schicht stellt Kalenderfakten bereit,
+während die Domain ausschließlich diese Fakten auf die fachlichen Urlaubsregeln
+anwendet.
 
 Beim neuen PDF-Antrag berechnet die API den Antrag einmal, erzeugt aus diesem
 Ergebnis die PDF-Daten und koordiniert PDF-Datei und Exportnachweis. Ein

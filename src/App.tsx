@@ -5,7 +5,7 @@ import { NO_VOCATIONAL_SCHOOL, readVersionedSettings, writeLocalValue, type Sett
 import { describeDay, type DayDetail } from "./day-details";
 import { addAzaDate, retainAzaDates } from "./aza";
 import { formatHalfUnits, parseHalfUnits } from "./half-units";
-import { appendStatusEvent, approvedHalfUnits, countsAsApproved, createRequestRecord, readVersionedRequests, type DraftRequest, type RequestRecord, type RequestStatus } from "./requests";
+import { approvedHalfUnits, countsAsApproved, createRequestRecord, readVersionedRequests, type DraftRequest, type RequestRecord, type RequestStatus } from "./requests";
 import { formatGermanDate, parseGermanDate } from "./dates";
 import { THEME_KEY, THEME_OPTIONS, parseThemePreference, resolveTheme, type Theme, type ThemePreference } from "./theme";
 import { CALENDAR_LEGEND, DEFAULT_CALENDAR_COLORS, DEFAULT_DARK_CALENDAR_COLORS, azaDatesOf, dayCategories, describeCalendarDay, parseCalendarColors, requestMarksByDate, type CalendarColors, type CalendarDay } from "./calendar";
@@ -244,27 +244,12 @@ function App() {
   };
 
   const updateRequestStatus = async (id: string, status: RequestStatus, rejectionReason?: string): Promise<string | null> => {
-    if (desktop) {
-      if (desktopUnavailable) return desktopUnavailable;
-      const result = await desktopStore.changeStatus(id, status, rejectionReason);
-      if (!result.ok) return result.error;
-      applyUpdate(result.value);
-      return null;
-    }
-    if (loadedRequests.error) return loadedRequests.error;
-    if (loadedSettings.error) return "Einstellungen konnten nicht gelesen werden.";
-    if (settingsWriteError || requestsWriteError) return "Lokale Daten konnten nicht gespeichert werden.";
-    const request = requests.find((item) => item.id === id);
-    const unarchiving = request !== undefined && unarchiveTarget(request) === status;
-    if (!request || (!canTransition(request.status, status) && !unarchiving)) return "Dieser Statuswechsel ist nicht möglich.";
-    if (status === "Abgelehnt" && !unarchiving && !rejectionReason?.trim()) return "Bitte einen Ablehnungsgrund angeben.";
-    if (status === "Genehmigt") {
-      if (request.calculationVersion !== 1) return "Dieser Antrag wurde mit einer älteren Berechnung erstellt und muss neu angelegt werden.";
-      const approved = approvedHalfUnits(requests, request.startDate.slice(0, 4), id);
-      if (approved + request.requestedHalfUnits > settings.annualEntitlementHalfUnits) return "Die Genehmigung überschreitet den Jahresurlaub.";
-    }
-    const timestamp = new Date().toISOString();
-    return persistRequests(requests.map((item) => item.id === id ? appendStatusEvent(item, status, timestamp, rejectionReason) : item));
+    if (!desktop) return "Statusänderungen sind nur in der Desktop-App verfügbar.";
+    if (desktopUnavailable) return desktopUnavailable;
+    const result = await desktopStore.changeStatus(id, status, rejectionReason);
+    if (!result.ok) return result.error;
+    applyUpdate(result.value);
+    return null;
   };
 
   return (
@@ -973,6 +958,7 @@ function HistoryView({ deletedRequests, desktop, onExport, onStatusChange, reque
           </div>
         </div>
         {statusError && <p role="alert">{statusError}</p>}
+        {!desktop && <p className="save-note">Statusänderungen sind nur in der Desktop-App verfügbar.</p>}
         {visibleRequests.length === 0 ? (
           <div className="history-empty">
             <span className="history-empty-mark" aria-hidden="true">—</span>
@@ -999,7 +985,7 @@ function HistoryView({ deletedRequests, desktop, onExport, onStatusChange, reque
                     {(() => {
                       const target = restoreTarget(request);
                       return (
-                        <button className="secondary-button" disabled={busy || target === null} title={target === null ? "Der Status vor dem Löschen ist nicht bekannt." : undefined} onClick={() => { if (target) void changeStatus(request.id, target as RequestStatus); }} type="button">
+                        <button className="secondary-button" disabled={busy || !desktop || target === null} title={target === null ? "Der Status vor dem Löschen ist nicht bekannt." : undefined} onClick={() => { if (target) void changeStatus(request.id, target as RequestStatus); }} type="button">
                           {target ? `Wiederherstellen (als ${target})` : "Wiederherstellen"}
                         </button>
                       );
@@ -1011,7 +997,7 @@ function HistoryView({ deletedRequests, desktop, onExport, onStatusChange, reque
                     <button
                       key={status}
                       className="secondary-button"
-                      disabled={busy || !canTransition(request.status, status)}
+                      disabled={busy || !desktop || !canTransition(request.status, status)}
                       onClick={() => {
                         setStatusError(null);
                         setDeleteId(null);
@@ -1026,7 +1012,7 @@ function HistoryView({ deletedRequests, desktop, onExport, onStatusChange, reque
                   {(() => {
                     const target = unarchiveTarget(request);
                     return target && (
-                      <button className="secondary-button" disabled={busy} onClick={() => { setStatusError(null); setDeleteId(null); setRejectionId(null); void changeStatus(request.id, target); }} type="button">
+                      <button className="secondary-button" disabled={busy || !desktop} onClick={() => { setStatusError(null); setDeleteId(null); setRejectionId(null); void changeStatus(request.id, target); }} type="button">
                         {`Ent-archivieren (als ${target})`}
                       </button>
                     );
@@ -1053,7 +1039,7 @@ function HistoryView({ deletedRequests, desktop, onExport, onStatusChange, reque
                 {rejectionId === request.id && (
                   <div>
                     <label>Ablehnungsgrund <input value={rejectionReason} onChange={(event) => setRejectionReason(event.target.value)} /></label>
-                    <button className="secondary-button" disabled={busy} type="button" onClick={() => {
+                    <button className="secondary-button" disabled={busy || !desktop} type="button" onClick={() => {
                       void changeStatus(request.id, "Abgelehnt", rejectionReason).then((done) => { if (done) { setRejectionId(null); setRejectionReason(""); } });
                     }}>Ablehnung bestätigen</button>
                     <button className="secondary-button" type="button" onClick={() => { setRejectionId(null); setStatusError(null); }}>Abbrechen</button>
