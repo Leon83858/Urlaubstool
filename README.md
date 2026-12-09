@@ -61,6 +61,8 @@ Der Windows-Installer lässt sich auf dem Mac per Cross-Build mit `scripts/bundl
 | `src` | React-/TypeScript-Oberfläche |
 | `assets`, `scripts`, `docs` | App-Symbol, Buildskripte und Installationsanleitung |
 
+Die tatsächlichen Module, Datenflüsse, Tauri-Befehle und SQLite-Tabellen sind in der [Architekturübersicht](docs/architecture.md) beschrieben.
+
 ## Lizenz
 
 GPL-3.0-only (siehe [LICENSE](LICENSE)).
