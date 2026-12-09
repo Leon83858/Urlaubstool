@@ -469,8 +469,10 @@ pub fn year_summary(
         })
         .map(|request| u64::from(request.requested_half_units))
         .sum();
-    let available_half_units =
-        i64::from(entitlement_half_units) - i64::try_from(approved_half_units).unwrap_or(i64::MAX);
+    let approved_for_balance = i64::try_from(approved_half_units).map_err(|_| {
+        invalid("Die Summe der genehmigten Tage ist zu groß für die Jahresübersicht.")
+    })?;
+    let available_half_units = i64::from(entitlement_half_units) - approved_for_balance;
     Ok(YearSummaryDto {
         year,
         entitlement_half_units,
@@ -1296,6 +1298,32 @@ mod tests {
     use super::*;
     use urlaubstool_application::RequestRepository;
     use urlaubstool_storage::Database;
+
+    #[test]
+    fn req_dom_002_settings_accept_the_full_u32_half_unit_range() {
+        let database = Database::open_in_memory().unwrap();
+        let settings = SettingsDto {
+            first_name: String::new(),
+            last_name: String::new(),
+            address: String::new(),
+            department: String::new(),
+            personnel_number: String::new(),
+            class_name: String::new(),
+            annual_entitlement_half_units: u32::MAX,
+            federal_state: "Nordrhein-Westfalen".into(),
+            workdays: vec![true, true, true, true, true, false, false],
+            include_optional_holidays: false,
+            student_mode: false,
+            vocational_school_week: vec![0; 7],
+        };
+
+        assert_eq!(
+            save_settings(&database, settings)
+                .unwrap()
+                .annual_entitlement_half_units,
+            u32::MAX
+        );
+    }
 
     #[test]
     fn req_hist_005_api_restores_archived_requests_only_to_their_previous_status() {

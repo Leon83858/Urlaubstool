@@ -5,6 +5,24 @@ Repository. Sie ist eine Bestandsaufnahme und unterscheidet implementierte
 Verantwortlichkeiten von nicht genutzten Schemaelementen. Das kompakte
 Architekturdiagramm steht in [`docs/architecture.md`](docs/architecture.md).
 
+## Projektübersicht und Technologie
+
+Urlaubstool ist eine lokal ausgeführte Desktopanwendung zur Urlaubsberechnung
+und Verwaltung von Urlaubsanträgen. Die React-Oberfläche kommuniziert über
+Tauri mit Rust; fachliche Regeln und gespeicherte Desktopdaten liegen im
+Backend. Persistenz erfolgt mit SQLite, PDF-Formulare werden aus einer
+eingebetteten Vorlage erzeugt. Feiertage werden offline berechnet,
+Schulferien kommen aus lokal importierten KMK-ICS-Dateien.
+
+| Bereich | Technologie |
+|---|---|
+| Desktop-Shell und IPC | Tauri 2 |
+| UI | React 19, TypeScript, Vite |
+| Backend | Rust 2021, Workspace mit Domain-, Application-, API-, Holiday-, Migration- und Storage-Crates |
+| Persistenz | SQLite über `rusqlite`, versioniertes Schema |
+| Dokumente | PDF-Vorlage mit `lopdf`, lokaler Dateiexport |
+| Kalenderdaten | Rust-Feiertagsregeln, ICS-Parser |
+
 ## Architektur und Abhängigkeiten
 
 ```mermaid
@@ -104,6 +122,27 @@ Exportnachweis, wird auch der Antrag zurückgerollt. Auch Statuswechsel,
 Schulferien-Import, Legacy-Import und Schema-Upgrades werden transaktional
 ausgeführt.
 
+## Settings Architecture
+
+Im Desktopbetrieb lädt `load_state` die gespeicherten Settings über
+`SettingsRepository`. `api` bildet sie in `SettingsDto` für die Oberfläche ab.
+Beim Speichern prüft die API unter anderem die positive Anspruchsgröße, genau
+sieben Wochentage mit mindestens einem Arbeitstag, sieben Berufsschulwerte im
+Bereich 0–2 und ein bekanntes Bundesland. Anschließend lädt sie das bisherige
+`UserSettings`-Modell, ändert nur die durch das DTO bearbeitbaren Felder und
+speichert es über den Port zurück. Dadurch bleiben nicht durch das DTO
+repräsentierte Settings wie Kalenderfarben und der gespeicherte Exportpfad
+erhalten.
+
+`UserSettings` und seine Defaults liegen als Application-Datenmodell in
+`crates/application/src/settings.rs`; Serialisierung und konkrete
+SQLite-Operationen liegen in `crates/storage`. Ein Fehler beim Laden oder
+Speichern wird über `Result` zurückgegeben. Ein noch nicht gespeicherter
+Datensatz wird als `None` dargestellt; die UI kann Defaults anzeigen, ohne
+einen fehlgeschlagenen Lesezugriff mit einem leeren Erfolgswert zu verwechseln.
+Die separate Browser-Vorschau verwendet versionierte `localStorage`-Modelle
+und ist nicht die Persistenzquelle der Desktop-App.
+
 ## Berechnung, Kalender und Halbtagseinheiten
 
 1. Das Frontend sendet Zeitraum, Halbtagsauswahl und AZA-Tage.
@@ -118,7 +157,10 @@ Halbe Urlaubstage werden im Backend als ganzzahlige Halbtagseinheiten
 gespeichert und berechnet. `src/half-units.ts` konvertiert für Eingabe,
 Anzeige und Legacy-Werte; diese Frontend-Helfer sind keine maßgebliche
 Berechnungsquelle. Damit wird Rundungsarithmetik mit Fließkommazahlen in den
-Fachregeln vermieden.
+Fachregeln vermieden. Der technische Wertebereich ist beidseitig `u32`
+(`0` bis `4.294.967.295` Halbtagseinheiten); die UI-Grenzfallprüfung akzeptiert
+den Maximalwert exakt und lehnt den nächsten vollen Tag ab, während die API
+denselben Maximalwert als Einstellung speichert.
 
 `holidays` stellt die Feiertage beziehungsweise ICS-Fakten bereit. Die Domain
 entscheidet nicht über Herkunft oder Parsing von Kalenderdateien, sondern
@@ -224,6 +266,58 @@ heruntergestuft. Fremdschlüssel sind eingeschaltet.
 
 Es wurden für diese Architekturkorrekturen keine Schemaänderungen vorgenommen.
 
+## Fehlerbehandlung und Logging
+
+Backend- und Repository-Aufrufe liefern Ergebnisse (`Result`); `api` übersetzt
+Persistenzfehler in `ApiError`, Tauri serialisiert den Fehlertext für den
+Aufrufer und der Frontend-Store wandelt fehlgeschlagene Commands in ein
+explizites `{ ok: false, error }`-Ergebnis. Die Oberfläche zeigt Fehler für
+Speichern, Berechnung, PDF-Export und Import an. Bei einem PDF, das bereits
+geschrieben wurde, aber nicht mehr in SQLite registriert werden konnte, enthält
+die Fehlermeldung den Dateipfad; die Datei wird nicht stillschweigend entfernt.
+
+`withErrorLog` meldet fehlgeschlagene Backend-Commands mit Befehlsnamen und
+Fehlermeldung, nicht mit den übermittelten Formulardaten. Das lokale
+Diagnoseprotokoll begrenzt Kontext und Nachrichtenlänge, kürzt den Home-Pfad
+und rotiert die Logdatei. Protokollierungsfehler werden absichtlich nicht an
+den eigentlichen Vorgang weitergereicht, damit ein Logproblem die
+Antragsbearbeitung nicht blockiert; auch das Melden eines Logfehlers ist
+best-effort. Die Versionsanzeige in `App.tsx` ist ebenfalls optional und lässt
+die App bei einem fehlgeschlagenen Versionsaufruf weiterlaufen. Persistenz-,
+Validierungs- und Exportfehler sind davon getrennt und werden dem Nutzer
+gemeldet.
+
+Die produktiven Rust-Pfade verwenden Fehlerwerte statt `unwrap`/`expect`;
+die im Quellcode gefundenen `unwrap`-/`expect`-Aufrufe liegen überwiegend in
+Tests. Datei- und Datenbankzugriffe geben Fehlerkontext zurück. Die
+Browser-Vorschau kennzeichnet fehlerhafte gespeicherte Settings und Requests
+als Fehlerzustand und ersetzt beschädigte Daten nicht als erfolgreichen
+Schreibvorgang.
+
+## Abgleich mit GitDiagram
+
+GitDiagram stellt aktuell eine automatisch erzeugte Übersicht mit 29
+Komponenten und 37 Verbindungen dar (Stand 9. Dezember 2026, 13:01 Uhr;
+24 Verbindungen mit ausgewiesener Evidenz). Der Quellcode bleibt maßgeblich.
+Bekannte Unterschiede beziehungsweise Interpretationsgrenzen:
+
+| GitDiagram-Aussage/Abdeckung | Tatsächlicher Quellcode | Einordnung |
+|---|---|---|
+| Die Beschreibung sagt, das Frontend validiere Settings und Request-Status. | Die UI prüft Eingaben und blendet nicht angebotene Aktionen aus (`settings.ts`, `history.ts`); maßgebliche Validierung und Statusübergänge liegen zusätzlich in `api` und `domain::validate_transition`. | UI-Prüfung ist UX-Schutz, keine Vertrauensgrenze. Das versionierte Mermaid-Diagramm benennt Backend und Domain als maßgebliche Schicht. |
+| `Legacy Migration[migration.rs]` verlinkt auf `crates/application/src/migration.rs`. | Diese Datei enthält Importmodelle und `MigrationRepository`; Parsing, Vorschau, Sicherung und Commit liegen im eigenen Crate `crates/migration` (`preview.rs`, `backup.rs`, `commit.rs`). | Der automatisch gezeichnete Knoten lässt die Crate-Grenze verschwimmen. `docs/architecture.md` zeigt `migration` separat. |
+| Die Grafik zeigt Verbindungen wie „uses database“ und „implemented by storage“. | `src-tauri` hängt direkt von `storage` ab; `storage` implementiert die Application-Ports. `api` hat keine normale Storage-Abhängigkeit. | Die automatische Grafik zeigt Beziehungen, unterscheidet aber nicht überall sicher zwischen Compile-Time-Abhängigkeit und Laufzeit-Datenfluss. Das versionierte Mermaid-Diagramm kennzeichnet diese Pfeilarten explizit. |
+| Browser-Vorschau und ihr `localStorage` sind im erzeugten Komponentenbild nicht vollständig sichtbar. | Die Browser-Vorschau ist eine alternative UI-Demonstration; die persistente Desktop-App nutzt SQLite über Tauri. | Kein fehlender Backend-Baustein; im versionierten Diagramm als Browser-Storage ausgewiesen. |
+
+`docs/architecture.md` enthält die versionierte Mermaid-Quelle für die
+Architekturübersicht. GitDiagram speichert seine generierte Darstellung
+extern und aktualisiert sie nicht automatisch bei einem Git-Push. Zum
+Aktualisieren nach einem Push die Repository-Seite
+<https://gitdiagram.com/leon83858/urlaubstool> öffnen, **Regenerate** wählen
+und warten, bis **Diagram ready** erscheint. Generierungszeit, Komponenten-
+und Verbindungszahl anschließend gegen den Quellcode prüfen. Die automatisch
+erzeugte Darstellung ist ergänzend; sie ersetzt weder die versionierte
+Mermaid-Quelle noch diese Ist-Dokumentation.
+
 ## Testabdeckung und Qualitätssicherung
 
 Tests sind in den jeweiligen Rust-Crates als Unit-Tests abgelegt. Kritische
@@ -239,6 +333,8 @@ generiert.
 Im App-Repository:
 
 ```sh
+npm ci
+npm run tauri dev
 npm run build
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -246,5 +342,10 @@ cargo test --workspace
 cargo check -p urlaubstool-app
 ```
 
-Node-Tests im übergeordneten Arbeitsrepository sind vom App-Repository
-getrennt. Im App-Repository gibt es derzeit kein separates ESLint-Script.
+`npm run build` führt TypeScript-Prüfung und Vite-Produktionsbuild aus. Die
+Node-Unit-Tests liegen im übergeordneten Arbeitsordner und werden dort mit
+`npm test` ausgeführt; sie sind nicht Teil des App-Crate-Workspaces. Im
+App-Repository gibt es derzeit kein separates ESLint-Script. Ein eigener
+Integrationstestlauf und instrumentierte Coverage sind nicht eingerichtet;
+kritische Rust-Datenflüsse werden durch Unit- und Tauri-Command-Tests
+abgedeckt.
