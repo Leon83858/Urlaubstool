@@ -436,18 +436,19 @@ Schreibvorgang.
 
 ## Abgleich mit GitDiagram
 
-Die zuletzt geprüfte externe GitDiagram-Generierung vom 9. Dezember 2026 um
-17:12 Uhr las 37 Quelldateien und wies 27 Komponenten sowie 39 Verbindungen
-aus; für 26 Verbindungen wurde Evidenz angezeigt. Der Quellcode bleibt
-maßgeblich. Diese Generierung bildet den jetzt eingeführten expliziten
-SQLite-Repository-Adapter noch nicht ab; GitDiagram wird extern und nicht
-automatisch bei lokalen Quellcodeänderungen aktualisiert. Nach Veröffentlichung
-ist eine neue Generierung zu prüfen. Bekannte Unterschiede beziehungsweise
+Die externe GitDiagram-Generierung wurde nach dem Push vom 9. Dezember 2026 um
+17:49 Uhr erneut erstellt. Sie las 37 Quelldateien und weist 27 Komponenten
+sowie 35 Verbindungen aus; für 21 Verbindungen wird Evidenz angezeigt. Der
+Quellcode bleibt maßgeblich. Die neue Grafik führt `Repository ports` und
+`SQLite database` weiterhin als getrennte Knoten, zeigt aber keinen eigenen
+`SqliteRepositoryAdapter` und ordnet die Implementierung nur allgemein
+`storage` zu. GitDiagram aktualisiert sich nicht automatisch bei lokalen
+Quellcodeänderungen; bekannte Unterschiede beziehungsweise
 Interpretationsgrenzen:
 
 | GitDiagram-Aussage/Abdeckung | Tatsächlicher Quellcode | Einordnung |
 |---|---|---|
-| Die generierte Grafik enthält `Repository Ports`, SQLite und die konkreten Storage-Komponenten, verdichtet aber weiterhin einige konkrete Beziehungen. | API-Use-Cases greifen über Application-Ports zu; `SqliteRepositoryAdapter` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports und delegiert SQL an `Database`. | Das versionierte Mermaid-Diagramm zeigt Adapter, Datenbankkomponente, Ports und Composition-Root-Verbindungen getrennt. Eine neue externe Generierung ist nach Veröffentlichung erforderlich; es gibt kein separates History-Repository. |
+| Die generierte Grafik enthält `Repository ports` und `SQLite database`, stellt aber weder den expliziten Adapter noch dessen Delegation zur Datenbank dar; die Port-Implementierung ist nur allgemein `storage` zugeordnet. | API-Use-Cases greifen über Application-Ports zu; `SqliteRepositoryAdapter` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports und delegiert SQL an `Database`. | Das versionierte Mermaid-Diagramm zeigt Adapter, Datenbankkomponente, Ports und Composition-Root-Verbindungen getrennt. Es gibt kein separates History-Repository. |
 | Der ICS-Knoten verweist jetzt auf `crates/storage/src/school_ics.rs`; ein eigener Parser-Port ist nicht als separates Diagramm-Element dargestellt. | Der Parser implementiert `SchoolHolidayCalendarParser` aus `crates/application/src/calendar.rs`. Feiertagsregeln bleiben in `crates/holidays`; die Domain wertet Kalenderfakten aus. | Die Zuordnung zur Infrastructure stimmt. Die versionierte Mermaid-Quelle macht den Parser-Port und dessen Implementierung explizit. |
 | PDF-Dateispeicher und SQLite sind als Komponenten sichtbar; die Metadatentabelle `export_records` ist nicht als eigene Komponente aufgeführt. | PDF-Bytes liegen im Dateisystem; `export_records` speichert Pfad, Zeit und optionalen Hash in SQLite. Der Renderer liegt in `crates/application`. | `docs/architecture.md` zeigt Dateiadapter, Repository-Port und Metadatentabelle separat. |
 | Die Backup-Verbindung ist dargestellt, aber nicht die Integritätsprüfungen und der Rollback-Ablauf. | Storage validiert Schema, SQLite- und Fremdschlüsselintegrität; Restore erstellt vorab eine Sicherheitskopie und stellt sie bei Fehlern wieder her. | Das versionierte Mermaid-Diagramm und diese Dokumentation enthalten die detaillierte Sicherungs- und Restore-Semantik. |
