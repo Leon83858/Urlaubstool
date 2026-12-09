@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::{BufReader, Cursor};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -64,6 +65,9 @@ enum SchoolHolidayImportError {
     NonKmkSource,
     InvalidIcal(String),
     NoEvents,
+    DuplicateRange {
+        event: usize,
+    },
     MissingProperty {
         event: usize,
         property: &'static str,
@@ -98,6 +102,9 @@ impl SchoolHolidayImportError {
             Self::NonKmkSource => "Die Ferienquelle ist keine KMK-Adresse.".into(),
             Self::InvalidIcal(reason) => format!("Der iCalendar-Datensatz ist ungültig: {reason}"),
             Self::NoEvents => "Der Ferienkalender enthält keine Termine.".into(),
+            Self::DuplicateRange { event } => {
+                format!("Termin {event} wiederholt einen bereits enthaltenen Ferienzeitraum.")
+            }
             Self::MissingProperty { event, property } => {
                 format!("Termin {event} enthält kein Feld {property}.")
             }
@@ -154,10 +161,15 @@ fn parse_kmk_ics(
     }
 
     let mut breaks = Vec::new();
+    let mut seen_ranges = BTreeSet::new();
     let mut latest_event_stamp_utc = None;
     for (index, event) in raw_events.iter().enumerate() {
         match parse_event(event, index + 1, state) {
             Ok((break_, updated_at)) => {
+                if !seen_ranges.insert((break_.start_date, break_.end_date_exclusive)) {
+                    errors.push(SchoolHolidayImportError::DuplicateRange { event: index + 1 });
+                    continue;
+                }
                 if let Some(updated_at) = updated_at {
                     latest_event_stamp_utc = Some(
                         latest_event_stamp_utc
@@ -362,6 +374,28 @@ mod tests {
         assert!(matches!(
             parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, &reversed),
             Err(errors) if errors.contains(&SchoolHolidayImportError::InvalidRange { event: 1 })
+        ));
+    }
+
+    #[test]
+    fn req_hol_004_duplicate_ranges_are_rejected_before_import() {
+        let contents = format!(
+            "{}{}",
+            event(
+                "20261223",
+                "20270110",
+                "Weihnachten - Baden-Württemberg - Ferien im Schuljahr 2026/2027",
+            ),
+            event(
+                "20261223",
+                "20270110",
+                "Weihnachten - Baden-Württemberg - Ferien im Schuljahr 2026/2027",
+            )
+        );
+
+        assert!(matches!(
+            parse_kmk_ics(GermanState::BadenWuerttemberg, KMK_SOURCE, &contents),
+            Err(errors) if errors.contains(&SchoolHolidayImportError::DuplicateRange { event: 2 })
         ));
     }
 

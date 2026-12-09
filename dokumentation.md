@@ -159,8 +159,12 @@ Ferien über `CalendarRepository` persistiert.
 Dateisystem und `crates/storage::SchoolHolidayIcsParser` implementiert den
 Parser-Port. Repositoryfehler werden an der API-Grenze in einen API-Fehler
 übersetzt; die Storage-Fehlerart wird nicht durch die Use Cases geleakt.
-`src-tauri/src/main.rs` öffnet und liefert die Adapter am Composition Root,
-führt aber weder SQL noch Repository-Operationen direkt aus.
+`src-tauri/src/main.rs` öffnet und hält `Database` als Adapter und übergibt
+ihn an API-Use-Cases. Commands führen weder SQL noch CRUD-Repository-Operationen
+direkt aus. Für den Ablageort von Sicherheitskopien liest Tauri den
+Datenbankpfad über `Database::path()` für Backup- und Migrationssicherungen;
+das ist Dateisystem-Orchestrierung und keine Datenabfrage oder
+Persistenzoperation.
 
 Zusammengehörige Änderungen verwenden SQLite-Transaktionen. Insbesondere
 werden Antrag, AZA-Daten, initiales Statusereignis und ein optionaler
@@ -168,6 +172,22 @@ Exportnachweis beim Erstellen gemeinsam geschrieben. Scheitert der optionale
 Exportnachweis, wird auch der Antrag zurückgerollt. Auch Statuswechsel,
 Schulferien-Import, Legacy-Import und Schema-Upgrades werden transaktional
 ausgeführt.
+
+## Datenbank-Backup und Restore
+
+Backup und Restore sind explizite Application-Use-Cases über
+`BackupRepository`, keine regulären CRUD-Ausnahmen für Tauri Commands. Storage
+erstellt eine neue SQLite-Sicherung, validiert Schema-Version und Integrität
+und überschreibt kein vorhandenes Ziel. Ein Restore prüft die Sicherung vor
+Änderungen, erstellt zuerst eine Sicherheitskopie des Live-Stands und stellt
+bei einem Fehler den vorherigen Stand wieder her. Nach dem Einspielen werden
+ältere unterstützte Schemas migriert und die SQLite- sowie
+Fremdschlüsselintegrität geprüft.
+
+Tauri öffnet den Dateidialog und bestimmt über den Adapterpfad den Ordner für
+die Sicherheitskopie. Der Restore läuft anschließend über API und
+`BackupRepository`; die Commands führen kein SQL aus. Nach erfolgreichem
+Restore lädt die API den neuen State und gibt ihn an die Oberfläche zurück.
 
 ## Settings Architecture
 
@@ -189,6 +209,26 @@ Datensatz wird als `None` dargestellt; die UI kann Defaults anzeigen, ohne
 einen fehlgeschlagenen Lesezugriff mit einem leeren Erfolgswert zu verwechseln.
 Die separate Browser-Vorschau verwendet versionierte `localStorage`-Modelle
 und ist nicht die Persistenzquelle der Desktop-App.
+
+## DTOs und Datenmodelle
+
+Die DTOs sind einfache Grenzdatentypen ohne Geschäftslogik. `src-tauri` besitzt
+eigene Command-Datentypen für die reine Berechnungseingabe und -ausgabe; die
+Eingabe wird mit dem gespeicherten Studentenkalender in
+`VacationCalculationInput` der Application-Schicht überführt. Die API enthält
+die serialisierbaren UI-DTOs (`SettingsDto`, `RequestDto`, `StateDto`) sowie
+Eingabeformen wie `CreateRequestInput`. Sie bildet diese auf
+Application-Modelle wie `UserSettings`, `DraftRequest` und `StoredRequest` ab.
+Die Domain-Modelle tragen Statusregeln und fachliche Berechnung; die Storage-
+Schicht bildet den persistierten Settings-Datensatz über `SettingsRow` auf
+`UserSettings` ab.
+
+Die Abbildungen unterscheiden sich gezielt: Das UI verwendet z. B.
+Bundesland-Anzeigenamen und Wochentagslisten, während die Application Codes
+und Masken speichert. Validierung liegt in API, Application/Domain und Storage,
+nicht in den DTO-Typen. Es gibt keine zusätzliche parallele Command-/Query-
+DTO-Schicht, da dafür im aktuellen Datenfluss kein eigener Vertrag erforderlich
+ist.
 
 ## Berechnung, Kalender und Halbtagseinheiten
 
@@ -215,6 +255,15 @@ Ferienzeiträume an die API zurück. Die Application-Schicht verbindet diese
 Daten mit Feiertagsfakten zu Kalenderfakten; die Domain kennt weder ICS noch
 die Herkunft der Daten und wendet ausschließlich die fachlichen Urlaubsregeln
 an. ICS-Enddaten bleiben exklusiv.
+
+Der ICS-Import prüft Dateigröße und UTF-8 in der API, parst und validiert die
+KMK-Ereignisse über den Application-Port und persistiert nur vollständig
+validierte Kalender. Doppelte Ferienzeiträume im Feed werden zurückgewiesen;
+die Storage-Implementierung prüft Duplikate zusätzlich, bevor sie die
+Transaktion startet. Pro Bundesland werden Quelle und Ferienzeiträume atomar
+ersetzt. Ein erneuter Import erzeugt deshalb keine doppelten Ferienzeilen;
+ein fehlerhafter oder duplizierter Import lässt den vorherigen Kalender
+unverändert.
 
 ## Request Lifecycle
 
@@ -335,7 +384,8 @@ Abhängigkeit normaler Settings-Use-Cases von `migration`.
 `crates/storage/src/database.rs` verwaltet `PRAGMA user_version`; derzeit ist
 Schema-Version 2 implementiert. Jede Version wird innerhalb einer Transaktion
 angewandt. Eine unbekannte neuere Version wird abgelehnt und nicht
-heruntergestuft. Fremdschlüssel sind eingeschaltet.
+heruntergestuft. Fremdschlüssel sind eingeschaltet; Backup-/Restore-Prüfungen
+verwenden zusätzlich `PRAGMA foreign_key_check`.
 
 | Tabelle | Zweck |
 |---|---|
@@ -408,8 +458,9 @@ noch diese Ist-Dokumentation.
 Tests sind in den jeweiligen Rust-Crates als Unit-Tests abgelegt. Kritische
 Bereiche enthalten Tests für Statusübergänge, Halbtagseinheiten,
 Berechnungsregeln, PDF-Daten, SQLite-Upgrades und -Transaktionen,
-Sicherungen/Wiederherstellung, Schulferien sowie idempotente und
-abgleichgesicherte Legacy-Imports. Neue Regressionstests prüfen, dass ein
+Sicherungen/Wiederherstellung einschließlich Fremdschlüsselverletzungen,
+duplizierte Schulferienimporte sowie idempotente und abgleichgesicherte
+Legacy-Imports. Neue Regressionstests prüfen, dass ein
 PDF-Erstantrag genau eine Request-/Export-Transaktion verwendet, bei
 fehlgeschlagenem Commit die neu geschriebene PDF entfernt wird und ein
 erfolgreicher Export Request, Statusverlauf und PDF-Metadaten gemeinsam

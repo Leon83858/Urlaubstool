@@ -61,6 +61,7 @@ flowchart LR
   Store -. "Tauri invoke" .-> Commands
   Commands -->|"Commands rufen Use Cases auf"| Api
   Commands -->|"Composition Root erzeugt Adapter"| SqliteRepository
+  Commands -. "liest Adapterpfad für Backup-/Migrationssicherung" .-> SqliteRepository
   Commands -->|"stellt PDF-Adapter bereit"| PdfFileStorage
   Commands -->|"Composition Root stellt Parser bereit"| SchoolIcsParser
   Api -->|"Use-Case-Koordination"| Application
@@ -84,8 +85,9 @@ Repository-Ports und fachlichen Services bereit; die API koordiniert diese
 Services mit den Ports. `RequestRepository` umfasst Anträge,
 Statusereignisse und Exportnachweise; es gibt kein separates
 History-Repository. Die konkrete SQLite-Implementierung liegt in `crates/storage`.
-`src-tauri` kennt `Database` nur am Composition Root, um den Adapter zu öffnen
-und bereitzustellen; Commands führen kein SQL aus. Domain und Application
+Tauri öffnet und hält `Database` als Adapter und übergibt ihn an die API. Nur
+für die Ablage von Backup- und Migrationssicherungen liest Tauri den
+Datenbankpfad; CRUD und SQL laufen nicht in Commands. Domain und Application
 hängen nicht von SQLite oder Tauri ab.
 
 Der `SchoolHolidayCalendarParser` ist ein Application-Port. Die konkrete

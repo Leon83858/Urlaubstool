@@ -450,6 +450,16 @@ impl Database {
                 bad.summary
             )));
         }
+        let mut seen_ranges = BTreeSet::new();
+        if import
+            .breaks
+            .iter()
+            .any(|item| !seen_ranges.insert((item.start_date, item.end_date_exclusive)))
+        {
+            return Err(StorageError::InvalidCalendar(
+                "Der Ferienimport enthält doppelte Zeiträume.".into(),
+            ));
+        }
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -477,7 +487,7 @@ impl Database {
         )?;
         for item in &import.breaks {
             transaction.execute(
-                "INSERT OR IGNORE INTO school_breaks (state_code, start_date, end_date_exclusive, summary, source_url, data_version)
+            "INSERT INTO school_breaks (state_code, start_date, end_date_exclusive, summary, source_url, data_version)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     import.state_code,
@@ -1509,6 +1519,17 @@ fn check_integrity(connection: &Connection) -> Result<(), StorageError> {
     if result != "ok" {
         return Err(StorageError::Integrity(result));
     }
+    let mut statement = connection.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = statement.query([])?;
+    if let Some(row) = rows.next()? {
+        let table: String = row.get(0)?;
+        let row_id: Option<i64> = row.get(1)?;
+        let referenced_table: String = row.get(2)?;
+        let constraint_index: i64 = row.get(3)?;
+        return Err(StorageError::Integrity(format!(
+            "Fremdschlüsselverletzung in Tabelle {table} (Zeile {row_id:?}, Referenztabelle {referenced_table}, Index {constraint_index})."
+        )));
+    }
     Ok(())
 }
 
@@ -1715,6 +1736,57 @@ mod tests {
     }
 
     #[test]
+    fn req_hol_004_duplicate_school_breaks_do_not_replace_existing_import() {
+        let mut database = Database::open_in_memory().expect("open database");
+        let start_date = NaiveDate::from_ymd_opt(2026, 12, 23).expect("date");
+        let end_date = NaiveDate::from_ymd_opt(2027, 1, 10).expect("date");
+        let previous = SchoolHolidayImport {
+            state_code: "BW".into(),
+            source_url: "https://www.kmk.org/service/ferienregelung/ferienkalender.html".into(),
+            file_name: "vorher.ics".into(),
+            imported_at_utc: Utc::now(),
+            latest_event_stamp_utc: None,
+            content_sha256: "a".repeat(64),
+            breaks: vec![SchoolBreakRecord {
+                start_date,
+                end_date_exclusive: end_date,
+                summary: "Weihnachten Baden-Württemberg".into(),
+            }],
+        };
+        database
+            .replace_school_holidays(&previous)
+            .expect("save initial calendar");
+        database
+            .replace_school_holidays(&previous)
+            .expect("repeat identical calendar import");
+        assert_eq!(
+            database
+                .load_school_holidays("BW")
+                .expect("load reimported calendar"),
+            Some(previous.clone())
+        );
+
+        let mut duplicate = previous.clone();
+        duplicate.file_name = "duplikate.ics".into();
+        duplicate.breaks.push(SchoolBreakRecord {
+            start_date,
+            end_date_exclusive: end_date,
+            summary: "Zweiter Eintrag für denselben Zeitraum".into(),
+        });
+
+        assert!(matches!(
+            database.replace_school_holidays(&duplicate),
+            Err(StorageError::InvalidCalendar(_))
+        ));
+        assert_eq!(
+            database
+                .load_school_holidays("BW")
+                .expect("load unchanged calendar"),
+            Some(previous)
+        );
+    }
+
+    #[test]
     fn req_data_003_failed_transaction_rolls_back_all_rows() {
         let mut database = Database::open_in_memory().expect("open database");
         let result = database.with_transaction::<()>(|transaction| {
@@ -1867,6 +1939,56 @@ mod tests {
         assert_eq!(fs::read(&safety).expect("read safety"), b"belegt");
         assert_eq!(
             database.load_settings().expect("load settings"),
+            Some(sample_settings())
+        );
+    }
+
+    #[test]
+    fn req_data_004_restore_rejects_foreign_key_violations_without_touching_live_data() {
+        let directory = TempDirectory::new();
+        let backup = directory.path().join("orphaned.sqlite");
+        {
+            let connection = Connection::open(&backup).expect("open backup");
+            connection
+                .execute_batch("PRAGMA foreign_keys = OFF;")
+                .expect("disable foreign keys while creating invalid fixture");
+            connection
+                .execute_batch(MIGRATION_1)
+                .expect("create schema v1");
+            connection
+                .execute_batch(MIGRATION_2)
+                .expect("create schema v2");
+            connection
+                .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+                .expect("set current schema");
+            connection
+                .execute(
+                    "INSERT INTO request_status_events
+                     (event_id, request_id, previous_status, new_status, occurred_at_utc, rejection_reason)
+                     VALUES ('orphan-event', 'missing-request', NULL, 'Draft', '2026-01-01T00:00:00Z', NULL)",
+                    [],
+                )
+                .expect("insert foreign-key violation");
+            let quick_check: String = connection
+                .query_row("PRAGMA quick_check", [], |row| row.get(0))
+                .expect("quick check");
+            assert_eq!(quick_check, "ok");
+        }
+
+        let live_path = directory.path().join("live.sqlite");
+        let safety = directory.path().join("vorher.sqlite");
+        let mut database = Database::open(&live_path).expect("open live database");
+        database
+            .save_settings(&sample_settings())
+            .expect("save live settings");
+
+        assert!(matches!(
+            database.restore_from_backup(&backup, &safety),
+            Err(StorageError::Integrity(message)) if message.contains("request_status_events")
+        ));
+        assert!(!safety.exists());
+        assert_eq!(
+            database.load_settings().expect("load unchanged settings"),
             Some(sample_settings())
         );
     }
