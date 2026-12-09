@@ -5,12 +5,11 @@ mod diagnostics;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::Manager;
-use urlaubstool_api::{ApiError, CreateRequestInput, RequestDto, SettingsDto, StateDto};
-use urlaubstool_application::{
-    calculate_vacation as calculate_in_application, StudentCalendar, VacationCalculationInput,
-    VacationDayOutput,
+use urlaubstool_api::{
+    ApiError, CreateRequestInput, RequestDto, SettingsDto, StateDto, VacationCalculationInputDto,
+    VacationCalculationOutputDto,
 };
 use urlaubstool_storage::{PdfFileStorage, SchoolHolidayIcsParser, SqliteRepositoryAdapter};
 
@@ -48,108 +47,13 @@ fn with_database<T>(
     }
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CalculationInput {
-    start_date: String,
-    end_date: String,
-    start_half_day: bool,
-    end_half_day: bool,
-    workdays: Vec<bool>,
-    federal_state: String,
-    annual_entitlement_half_units: u32,
-    already_approved_half_units: u32,
-    #[serde(default)]
-    aza_dates: Vec<String>,
-    #[serde(default)]
-    include_optional_holidays: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CalculationOutput {
-    requested_half_units: u32,
-    annual_entitlement_half_units: u32,
-    already_approved_half_units: u32,
-    remaining_before_half_units: i64,
-    remaining_after_half_units: i64,
-    errors: Vec<String>,
-    warnings: Vec<String>,
-    days: Vec<VacationDayOutput>,
-}
-
-fn to_application_input(
-    input: CalculationInput,
-    student: StudentCalendar,
-) -> VacationCalculationInput {
-    VacationCalculationInput {
-        start_date: input.start_date,
-        end_date: input.end_date,
-        start_half_day: input.start_half_day,
-        end_half_day: input.end_half_day,
-        workdays: input.workdays,
-        federal_state: input.federal_state,
-        annual_entitlement_half_units: input.annual_entitlement_half_units,
-        already_approved_half_units: input.already_approved_half_units,
-        aza_dates: input.aza_dates,
-        include_optional_holidays: input.include_optional_holidays,
-        student,
-    }
-}
-
-/// Berufsschule und importierte Schulferien aus der lokalen Datenbank (REQ-CALC-006/007).
-#[cfg(test)]
-fn student_calendar_for(
-    state: &AppDatabase,
-    federal_state: &str,
-) -> Result<StudentCalendar, String> {
-    with_database(state, |database| {
-        urlaubstool_api::student_calendar(database, federal_state)
-    })
-}
-
 #[tauri::command]
 fn calculate_vacation(
     state: tauri::State<'_, AppDatabase>,
-    input: CalculationInput,
-) -> Result<CalculationOutput, String> {
-    let application_input = stored_context_input(&state, input)?;
-    calculate_application_input(application_input)
-}
-
-/// Berechnungsgrundlagen kommen aus der Datenbank, nicht aus der Oberfläche (REQ-ARCH-002).
-fn stored_context_input(
-    state: &AppDatabase,
-    input: CalculationInput,
-) -> Result<VacationCalculationInput, String> {
-    let mut application_input = to_application_input(input, StudentCalendar::default());
-    with_database(state, |database| {
-        urlaubstool_api::apply_stored_context(database, &mut application_input)
-    })?;
-    Ok(application_input)
-}
-
-#[cfg(test)]
-fn calculate_with_student(
-    input: CalculationInput,
-    student: StudentCalendar,
-) -> Result<CalculationOutput, String> {
-    calculate_application_input(to_application_input(input, student))
-}
-
-fn calculate_application_input(
-    input: VacationCalculationInput,
-) -> Result<CalculationOutput, String> {
-    let result = calculate_in_application(input)?;
-    Ok(CalculationOutput {
-        requested_half_units: result.requested_half_units,
-        annual_entitlement_half_units: result.annual_entitlement_half_units,
-        already_approved_half_units: result.already_approved_half_units,
-        remaining_before_half_units: result.remaining_before_half_units,
-        remaining_after_half_units: result.remaining_after_half_units,
-        errors: result.errors,
-        warnings: result.warnings,
-        days: result.days,
+    input: VacationCalculationInputDto,
+) -> Result<VacationCalculationOutputDto, String> {
+    with_database(&state, |database| {
+        urlaubstool_api::calculate_vacation_from_stored_context(database, input)
     })
 }
 
@@ -729,9 +633,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use urlaubstool_application::{
+        calculate_vacation as calculate_in_application, StudentCalendar, VacationCalculationInput,
+    };
 
-    fn input(start: &str, end: &str) -> CalculationInput {
-        CalculationInput {
+    fn input(start: &str, end: &str) -> VacationCalculationInputDto {
+        VacationCalculationInputDto {
             start_date: start.into(),
             end_date: end.into(),
             start_half_day: false,
@@ -743,6 +650,26 @@ mod tests {
             aza_dates: vec![],
             include_optional_holidays: false,
         }
+    }
+
+    fn calculate_with_student(
+        input: VacationCalculationInputDto,
+        student: StudentCalendar,
+    ) -> Result<VacationCalculationOutputDto, String> {
+        calculate_in_application(VacationCalculationInput {
+            start_date: input.start_date,
+            end_date: input.end_date,
+            start_half_day: input.start_half_day,
+            end_half_day: input.end_half_day,
+            workdays: input.workdays,
+            federal_state: input.federal_state,
+            annual_entitlement_half_units: input.annual_entitlement_half_units,
+            already_approved_half_units: input.already_approved_half_units,
+            aza_dates: input.aza_dates,
+            include_optional_holidays: input.include_optional_holidays,
+            student,
+        })
+        .map(VacationCalculationOutputDto::from)
     }
 
     #[test]
@@ -788,16 +715,18 @@ mod tests {
     #[test]
     fn req_dom_002_ipc_uses_integer_half_units() {
         let valid = r#"{"startDate":"2026-03-16","endDate":"2026-03-16","startHalfDay":true,"endHalfDay":false,"workdays":[true,true,true,true,true,false,false],"federalState":"NW","annualEntitlementHalfUnits":60,"alreadyApprovedHalfUnits":0}"#;
-        let input: CalculationInput =
+        let input: VacationCalculationInputDto =
             serde_json::from_str(valid).expect("integer half units accepted");
         let output = calculate_with_student(input, Default::default()).unwrap();
         let json = serde_json::to_value(output).unwrap();
         assert_eq!(json["requestedHalfUnits"], 1);
-        assert!(serde_json::from_str::<CalculationInput>(&valid.replace(
-            "\"annualEntitlementHalfUnits\":60",
-            "\"annualEntitlementHalfUnits\":30.5"
-        ))
-        .is_err());
+        assert!(
+            serde_json::from_str::<VacationCalculationInputDto>(&valid.replace(
+                "\"annualEntitlementHalfUnits\":60",
+                "\"annualEntitlementHalfUnits\":30.5"
+            ))
+            .is_err()
+        );
     }
 
     #[test]
@@ -1028,8 +957,9 @@ mod tests {
         })
         .unwrap();
         let wednesday = |date: &str| {
-            let student = student_calendar_for(&state, "Nordrhein-Westfalen").unwrap();
-            calculate_with_student(input(date, date), student)
+            with_database(&state, |database| {
+                urlaubstool_api::calculate_vacation_from_stored_context(database, input(date, date))
+            })
         };
         // Ganztägige Berufsschule am Mittwoch; ohne Ferien kommt ein Hinweis.
         let blocked = wednesday("2026-04-01").unwrap();
@@ -1114,8 +1044,10 @@ mod tests {
         // Die Oberfläche behauptet Samstag als Arbeitstag und einen anderen Anspruch.
         ui.workdays = vec![true; 7];
         ui.annual_entitlement_half_units = 999;
-        let output =
-            calculate_application_input(stored_context_input(&state, ui).unwrap()).unwrap();
+        let output = with_database(&state, |database| {
+            urlaubstool_api::calculate_vacation_from_stored_context(database, ui)
+        })
+        .unwrap();
         assert_eq!(
             output.requested_half_units, 0,
             "gespeicherte Arbeitswoche Mo–Fr gilt"

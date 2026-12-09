@@ -17,7 +17,7 @@ use urlaubstool_application::{
     ApprovalExceedsEntitlement, DraftRequest, ExportRecord, PdfError, PdfFileRepository,
     PdfPersonalDetails, PdfRequestData, RequestStatus, SchoolHolidayCalendarParser,
     SchoolHolidayImport, StoredRequest, StudentCalendar, UserSettings, VacationCalculationInput,
-    VacationCalculationOutput,
+    VacationCalculationOutput, VacationDayOutput,
 };
 
 /// Seite des KMK-Ferienkalenders, von der die ICS-Dateien je Bundesland stammen (E2, ADR-0001).
@@ -186,6 +186,83 @@ pub struct CreateRequestInput {
     pub aza_dates: Vec<String>,
     /// Verbrauch aus der Vorschau; weicht die Neuberechnung ab, wird nichts gespeichert.
     pub expected_half_units: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VacationCalculationInputDto {
+    pub start_date: String,
+    pub end_date: String,
+    pub start_half_day: bool,
+    pub end_half_day: bool,
+    pub workdays: Vec<bool>,
+    pub federal_state: String,
+    pub annual_entitlement_half_units: u32,
+    pub already_approved_half_units: u32,
+    #[serde(default)]
+    pub aza_dates: Vec<String>,
+    #[serde(default)]
+    pub include_optional_holidays: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VacationDayDto {
+    pub date: String,
+    pub weekday: String,
+    pub is_workday: bool,
+    pub public_holiday: Option<String>,
+    pub is_school_vacation: Option<bool>,
+    pub vocational_school: Option<String>,
+    pub is_aza: bool,
+    pub start_half_day: bool,
+    pub end_half_day: bool,
+    pub counted_half_units: u32,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VacationCalculationOutputDto {
+    pub requested_half_units: u32,
+    pub annual_entitlement_half_units: u32,
+    pub already_approved_half_units: u32,
+    pub remaining_before_half_units: i64,
+    pub remaining_after_half_units: i64,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub days: Vec<VacationDayDto>,
+}
+
+impl From<VacationCalculationOutput> for VacationCalculationOutputDto {
+    fn from(output: VacationCalculationOutput) -> Self {
+        Self {
+            requested_half_units: output.requested_half_units,
+            annual_entitlement_half_units: output.annual_entitlement_half_units,
+            already_approved_half_units: output.already_approved_half_units,
+            remaining_before_half_units: output.remaining_before_half_units,
+            remaining_after_half_units: output.remaining_after_half_units,
+            errors: output.errors,
+            warnings: output.warnings,
+            days: output
+                .days
+                .into_iter()
+                .map(|day: VacationDayOutput| VacationDayDto {
+                    date: day.date,
+                    weekday: day.weekday,
+                    is_workday: day.is_workday,
+                    public_holiday: day.public_holiday,
+                    is_school_vacation: day.is_school_vacation,
+                    vocational_school: day.vocational_school,
+                    is_aza: day.is_aza,
+                    start_half_day: day.start_half_day,
+                    end_half_day: day.end_half_day,
+                    counted_half_units: day.counted_half_units,
+                    reasons: day.reasons,
+                })
+                .collect(),
+        }
+    }
 }
 
 fn timestamp(value: DateTime<Utc>) -> String {
@@ -846,6 +923,33 @@ pub fn apply_stored_context(
     Ok(())
 }
 
+/// Berechnet eine Vorschau mit den gespeicherten fachlichen Grundlagen.
+///
+/// Die entsprechenden Felder aus der Transportanfrage werden überschrieben,
+/// damit die Oberfläche weder Einstellungen noch Kontostand vorgeben kann.
+pub fn calculate_vacation_from_stored_context(
+    database: &impl ApplicationRepository,
+    input: VacationCalculationInputDto,
+) -> Result<VacationCalculationOutputDto, ApiError> {
+    let mut application_input = VacationCalculationInput {
+        start_date: input.start_date,
+        end_date: input.end_date,
+        start_half_day: input.start_half_day,
+        end_half_day: input.end_half_day,
+        workdays: input.workdays,
+        federal_state: input.federal_state,
+        annual_entitlement_half_units: input.annual_entitlement_half_units,
+        already_approved_half_units: input.already_approved_half_units,
+        aza_dates: input.aza_dates,
+        include_optional_holidays: input.include_optional_holidays,
+        student: StudentCalendar::default(),
+    };
+    apply_stored_context(database, &mut application_input)?;
+    calculate_vacation(application_input)
+        .map(VacationCalculationOutputDto::from)
+        .map_err(ApiError::Invalid)
+}
+
 fn calculation_input(
     database: &impl ApplicationRepository,
     settings: &UserSettings,
@@ -1345,12 +1449,13 @@ pub fn import_legacy_file(
     let file_name = file_name_of(path);
     let database_backup = backup_directory.join(format!("vor-Migration_{stamp}.sqlite"));
     let source_backup = backup_directory.join(format!("Altdaten_{stamp}_{file_name}"));
-    std::fs::create_dir_all(backup_directory).map_err(|error| {
-        ApiError::Invalid(format!(
-            "Der Sicherungsordner konnte nicht angelegt werden; es wurde nichts importiert: {error}"
-        ))
-    })?;
-    repository_result(database.backup_to_new(&database_backup))?;
+    database
+        .backup_to_new(&database_backup)
+        .map_err(|error| {
+            ApiError::Repository(format!(
+                "Die Datenbanksicherung konnte nicht erstellt werden; es wurde nichts importiert: {error}"
+            ))
+        })?;
     let receipt = urlaubstool_migration::commit_preview(
         database,
         &preview,
@@ -1432,6 +1537,53 @@ mod tests {
                 .annual_entitlement_half_units,
             u32::MAX
         );
+    }
+
+    #[test]
+    fn req_arch_002_calculation_uses_saved_context_not_transport_values() {
+        let database = SqliteRepositoryAdapter::open_in_memory().unwrap();
+        save_settings(
+            &database,
+            SettingsDto {
+                first_name: String::new(),
+                last_name: String::new(),
+                address: String::new(),
+                department: String::new(),
+                personnel_number: String::new(),
+                class_name: String::new(),
+                annual_entitlement_half_units: 10,
+                federal_state: "Nordrhein-Westfalen".into(),
+                workdays: vec![true, true, true, true, true, false, false],
+                include_optional_holidays: false,
+                student_mode: false,
+                vocational_school_week: vec![0; 7],
+            },
+        )
+        .unwrap();
+
+        let output = calculate_vacation_from_stored_context(
+            &database,
+            VacationCalculationInputDto {
+                start_date: "2026-03-16".into(),
+                end_date: "2026-03-16".into(),
+                start_half_day: false,
+                end_half_day: false,
+                workdays: vec![false, false, false, false, false, true, true],
+                federal_state: "BY".into(),
+                annual_entitlement_half_units: 999,
+                already_approved_half_units: 999,
+                aza_dates: vec![],
+                include_optional_holidays: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(output.requested_half_units, 2);
+        assert_eq!(output.annual_entitlement_half_units, 10);
+        assert_eq!(output.already_approved_half_units, 0);
+        assert_eq!(output.remaining_before_half_units, 10);
+        assert_eq!(output.remaining_after_half_units, 8);
+        assert!(output.days[0].is_workday);
     }
 
     #[test]

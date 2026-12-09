@@ -14,5 +14,7 @@ serde_json.workspace = true
 rfd = "0.15"
 tauri.workspace = true
 urlaubstool-api.workspace = true
-urlaubstool-application.workspace = true
 urlaubstool-storage.workspace = true
+
+[dev-dependencies]
+urlaubstool-application.workspace = true
