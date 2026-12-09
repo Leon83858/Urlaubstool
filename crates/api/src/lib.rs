@@ -1391,7 +1391,7 @@ pub fn import_legacy_file(
 mod tests {
     use super::*;
     use urlaubstool_application::RequestRepository;
-    use urlaubstool_storage::{Database, PdfFileStorage};
+    use urlaubstool_storage::{PdfFileStorage, SqliteRepositoryAdapter};
 
     fn temporary_pdf_directory() -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1410,7 +1410,7 @@ mod tests {
 
     #[test]
     fn req_dom_002_settings_accept_the_full_u32_half_unit_range() {
-        let database = Database::open_in_memory().unwrap();
+        let database = SqliteRepositoryAdapter::open_in_memory().unwrap();
         let settings = SettingsDto {
             first_name: String::new(),
             last_name: String::new(),
@@ -1438,7 +1438,7 @@ mod tests {
     fn req_pdf_003_create_request_pdf_saves_file_and_export_record_together() {
         let directory = temporary_pdf_directory();
         let path = directory.join("antrag.pdf");
-        let mut database = Database::open_in_memory().unwrap();
+        let mut database = SqliteRepositoryAdapter::open_in_memory().unwrap();
         database
             .save_settings(&UserSettings {
                 first_name: "Ada".into(),
@@ -1485,7 +1485,7 @@ mod tests {
     fn req_pdf_003_failed_request_commit_removes_the_new_pdf() {
         let directory = temporary_pdf_directory();
         let path = directory.join("antrag.pdf");
-        let mut database = Database::open_in_memory().unwrap();
+        let mut database = SqliteRepositoryAdapter::open_in_memory().unwrap();
         database
             .save_settings(&UserSettings {
                 first_name: "Ada".into(),
@@ -1531,7 +1531,7 @@ mod tests {
     fn req_pdf_003_failed_existing_export_record_removes_the_new_pdf() {
         let directory = temporary_pdf_directory();
         let path = directory.join("antrag.pdf");
-        let mut database = Database::open_in_memory().unwrap();
+        let mut database = SqliteRepositoryAdapter::open_in_memory().unwrap();
         database
             .save_settings(&UserSettings {
                 first_name: "Ada".into(),
@@ -1588,7 +1588,7 @@ mod tests {
 
     #[test]
     fn req_hist_005_api_restores_archived_requests_only_to_their_previous_status() {
-        let mut database = Database::open_in_memory().unwrap();
+        let mut database = SqliteRepositoryAdapter::open_in_memory().unwrap();
         let now = Utc::now();
         let date = NaiveDate::from_ymd_opt(2026, 3, 16).unwrap();
         let request = DraftRequest {
@@ -1640,7 +1640,8 @@ mod tests {
             std::env::temp_dir().join(format!("urlaubstool-api-reconcile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
-        let mut database = Database::open(directory.join("urlaubstool.sqlite")).unwrap();
+        let mut database =
+            SqliteRepositoryAdapter::open(directory.join("urlaubstool.sqlite")).unwrap();
         let before = directory.join("vor.sqlite");
         database.backup_to_new(&before).unwrap();
         // Simulierter Import: Einstellungen nach der Sicherung geändert.

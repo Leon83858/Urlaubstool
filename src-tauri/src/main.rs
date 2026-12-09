@@ -12,7 +12,7 @@ use urlaubstool_application::{
     calculate_vacation as calculate_in_application, StudentCalendar, VacationCalculationInput,
     VacationDayOutput,
 };
-use urlaubstool_storage::{Database, PdfFileStorage, SchoolHolidayIcsParser};
+use urlaubstool_storage::{PdfFileStorage, SchoolHolidayIcsParser, SqliteRepositoryAdapter};
 
 const DATABASE_FILE_NAME: &str = "urlaubstool.sqlite";
 
@@ -21,20 +21,22 @@ static LAST_MIGRATION_REPORT: Mutex<Option<String>> = Mutex::new(None);
 
 /// Lokale Datenbank der App. Schlägt das Öffnen fehl, startet die App trotzdem
 /// und jeder Datenzugriff meldet die Ursache (REQ-DIAG-003).
-struct AppDatabase(Mutex<Result<Database, String>>);
+struct AppDatabase(Mutex<Result<SqliteRepositoryAdapter, String>>);
 
-fn open_database(data_directory: Result<PathBuf, String>) -> Result<Database, String> {
+fn open_database(
+    data_directory: Result<PathBuf, String>,
+) -> Result<SqliteRepositoryAdapter, String> {
     let directory = data_directory.map_err(|error| {
         format!("Der Datenordner der App konnte nicht ermittelt werden: {error}")
     })?;
-    Database::open(directory.join(DATABASE_FILE_NAME)).map_err(|error| {
+    SqliteRepositoryAdapter::open(directory.join(DATABASE_FILE_NAME)).map_err(|error| {
         format!("Die lokale Datenbank konnte nicht geöffnet werden. Es wurden keine Daten verändert. Ursache: {error}")
     })
 }
 
 fn with_database<T>(
     state: &AppDatabase,
-    action: impl FnOnce(&mut Database) -> Result<T, ApiError>,
+    action: impl FnOnce(&mut SqliteRepositoryAdapter) -> Result<T, ApiError>,
 ) -> Result<T, String> {
     let mut guard = state.0.lock().map_err(|_| {
         "Die Datenbank ist nach einem internen Fehler gesperrt. Bitte die App neu starten."
@@ -423,7 +425,7 @@ struct MigrationSelection {
     preview: urlaubstool_api::MigrationPreviewDto,
 }
 
-fn backup_directory(database: &urlaubstool_storage::Database) -> Result<PathBuf, ApiError> {
+fn backup_directory(database: &SqliteRepositoryAdapter) -> Result<PathBuf, ApiError> {
     database
         .path()
         .and_then(std::path::Path::parent)

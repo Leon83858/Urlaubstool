@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -236,6 +237,37 @@ impl TryFrom<SettingsRow> for UserSettings {
 pub struct Database {
     connection: Connection,
     path: Option<PathBuf>,
+}
+
+/// SQLite infrastructure adapter implementing the application repository ports.
+pub struct SqliteRepositoryAdapter(Database);
+
+impl SqliteRepositoryAdapter {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        Database::open(path).map(Self)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StorageError> {
+        Database::open_in_memory().map(Self)
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.0.path()
+    }
+}
+
+impl Deref for SqliteRepositoryAdapter {
+    type Target = Database;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for SqliteRepositoryAdapter {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 impl Database {
@@ -654,7 +686,7 @@ impl Database {
     }
 }
 
-impl SettingsRepository for Database {
+impl SettingsRepository for SqliteRepositoryAdapter {
     type Error = StorageError;
 
     fn load_settings(&self) -> Result<Option<UserSettings>, Self::Error> {
@@ -666,7 +698,7 @@ impl SettingsRepository for Database {
     }
 }
 
-impl CalendarRepository for Database {
+impl CalendarRepository for SqliteRepositoryAdapter {
     type Error = StorageError;
 
     fn load_school_holidays(
@@ -681,7 +713,7 @@ impl CalendarRepository for Database {
     }
 }
 
-impl BackupRepository for Database {
+impl BackupRepository for SqliteRepositoryAdapter {
     type Error = StorageError;
 
     fn backup_to_new(&self, destination: &Path) -> Result<(), Self::Error> {
@@ -697,7 +729,7 @@ impl BackupRepository for Database {
     }
 }
 
-impl RequestRepository for Database {
+impl RequestRepository for SqliteRepositoryAdapter {
     type Error = StorageError;
 
     fn create_draft(&mut self, request: &DraftRequest) -> Result<(), Self::Error> {
@@ -1129,7 +1161,7 @@ fn parse_stored_timestamp(value: &str) -> Result<DateTime<Utc>, StorageError> {
         })
 }
 
-impl MigrationRepository for Database {
+impl MigrationRepository for SqliteRepositoryAdapter {
     type Error = StorageError;
 
     fn apply_legacy_import(
@@ -1653,7 +1685,7 @@ mod tests {
 
     #[test]
     fn req_data_001_003_schema_initialization_and_upgrades_are_idempotent() {
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         assert_eq!(
             database.schema_version().expect("schema version"),
             CURRENT_SCHEMA_VERSION
@@ -1710,7 +1742,7 @@ mod tests {
 
     #[test]
     fn req_data_002_settings_round_trip_use_separate_storage_model() {
-        let database = Database::open_in_memory().expect("open database");
+        let database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let settings = sample_settings();
         database.save_settings(&settings).expect("save settings");
         assert_eq!(
@@ -1721,7 +1753,7 @@ mod tests {
 
     #[test]
     fn req_data_002_invalid_settings_are_rejected_before_write() {
-        let database = Database::open_in_memory().expect("open database");
+        let database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let mut settings = sample_settings();
         settings.vocational_school_week[2] = 3;
 
@@ -1737,7 +1769,7 @@ mod tests {
 
     #[test]
     fn req_hol_004_duplicate_school_breaks_do_not_replace_existing_import() {
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let start_date = NaiveDate::from_ymd_opt(2026, 12, 23).expect("date");
         let end_date = NaiveDate::from_ymd_opt(2027, 1, 10).expect("date");
         let previous = SchoolHolidayImport {
@@ -1788,7 +1820,7 @@ mod tests {
 
     #[test]
     fn req_data_003_failed_transaction_rolls_back_all_rows() {
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let result = database.with_transaction::<()>(|transaction| {
             transaction.execute(
                 "INSERT INTO migration_runs (migration_id, source_path, source_sha256, started_at_utc, status) VALUES ('m1', 'legacy.csv', 'hash', '2026-11-10T00:00:00Z', 'preview')",
@@ -1807,7 +1839,7 @@ mod tests {
 
     #[test]
     fn req_hist_006_failed_initial_export_rolls_back_request_and_history() {
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let now = Utc::now();
         let date = NaiveDate::from_ymd_opt(2026, 3, 16).unwrap();
         let request = DraftRequest {
@@ -1846,7 +1878,7 @@ mod tests {
         let source_path = directory.path().join("source.sqlite");
         let backup_path = directory.path().join("backup.sqlite");
         let restored_path = directory.path().join("restored.sqlite");
-        let source = Database::open(&source_path).expect("open source");
+        let source = SqliteRepositoryAdapter::open(&source_path).expect("open source");
         source
             .save_settings(&sample_settings())
             .expect("save source settings");
@@ -1854,7 +1886,8 @@ mod tests {
 
         Database::restore_backup_to_new(&backup_path, &restored_path)
             .expect("restore backup to new path");
-        let restored = Database::open(&restored_path).expect("open restored database");
+        let restored =
+            SqliteRepositoryAdapter::open(&restored_path).expect("open restored database");
         assert_eq!(
             restored.load_settings().expect("load restored settings"),
             Some(sample_settings())
@@ -1869,8 +1902,8 @@ mod tests {
         let directory = TempDirectory::new();
         let backup = directory.path().join("backup.sqlite");
         let safety = directory.path().join("vorher.sqlite");
-        let mut database =
-            Database::open(directory.path().join("live.sqlite")).expect("open database");
+        let mut database = SqliteRepositoryAdapter::open(directory.path().join("live.sqlite"))
+            .expect("open database");
         database
             .save_settings(&sample_settings())
             .expect("save settings");
@@ -1887,7 +1920,7 @@ mod tests {
             database.load_settings().expect("load settings"),
             Some(sample_settings())
         );
-        let previous = Database::open(&safety).expect("open safety copy");
+        let previous = SqliteRepositoryAdapter::open(&safety).expect("open safety copy");
         assert_eq!(
             previous.load_settings().expect("load safety settings"),
             Some(changed)
@@ -1899,7 +1932,7 @@ mod tests {
     fn req_data_004_invalid_restore_leaves_data_and_creates_no_safety_copy() {
         let directory = TempDirectory::new();
         let live = directory.path().join("live.sqlite");
-        let mut database = Database::open(&live).expect("open database");
+        let mut database = SqliteRepositoryAdapter::open(&live).expect("open database");
         database
             .save_settings(&sample_settings())
             .expect("save settings");
@@ -1977,7 +2010,7 @@ mod tests {
 
         let live_path = directory.path().join("live.sqlite");
         let safety = directory.path().join("vorher.sqlite");
-        let mut database = Database::open(&live_path).expect("open live database");
+        let mut database = SqliteRepositoryAdapter::open(&live_path).expect("open live database");
         database
             .save_settings(&sample_settings())
             .expect("save live settings");
@@ -2004,9 +2037,9 @@ mod tests {
                 .pragma_update(None, "user_version", 1)
                 .expect("set version 1");
         }
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         database
-            .restore_from_backup(&old, directory.path().join("vorher.sqlite"))
+            .restore_from_backup(&old, &directory.path().join("vorher.sqlite"))
             .expect("restore old backup");
         assert_eq!(
             database.schema_version().expect("schema version"),
@@ -2018,7 +2051,7 @@ mod tests {
     #[test]
     fn req_data_004_backup_never_overwrites_an_existing_file() {
         let directory = TempDirectory::new();
-        let database = Database::open_in_memory().expect("open database");
+        let database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let destination = directory.path().join("existing.backup");
         fs::write(&destination, b"keep this file").expect("write sentinel");
 
@@ -2045,7 +2078,7 @@ mod tests {
     #[test]
     fn req_data_004_restore_never_overwrites_an_existing_database() {
         let directory = TempDirectory::new();
-        let source = Database::open_in_memory().expect("open source");
+        let source = SqliteRepositoryAdapter::open_in_memory().expect("open source");
         let backup = directory.path().join("backup.sqlite");
         let destination = directory.path().join("existing.sqlite");
         source.backup_to_new(&backup).expect("create backup");
@@ -2063,7 +2096,7 @@ mod tests {
 
     #[test]
     fn req_mig_005_import_batch_commits_related_records_and_is_idempotent() {
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let batch = sample_import_batch();
 
         let report = database
@@ -2101,7 +2134,7 @@ mod tests {
 
     #[test]
     fn req_mig_005_conflicting_request_id_rolls_back_settings_and_all_rows() {
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let mut batch = sample_import_batch();
         batch.requests.push(batch.requests[0].clone());
 
@@ -2131,7 +2164,7 @@ mod tests {
 
     #[test]
     fn req_mig_005_same_request_from_second_source_is_rejected_without_duplicates() {
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
         let first = sample_import_batch();
         database
             .apply_legacy_import(&first)

@@ -1047,7 +1047,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use chrono::DateTime;
-    use urlaubstool_storage::Database;
+    use urlaubstool_storage::SqliteRepositoryAdapter;
 
     use super::*;
     use crate::preview::preview_file;
@@ -1104,7 +1104,7 @@ mod tests {
         fs::write(&source, contents).expect("write settings source");
         let preview = preview_file(&source).expect("preview settings");
         let original = fs::read(&source).expect("read original settings");
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
 
         let receipt = commit_preview(
             &mut database,
@@ -1161,7 +1161,7 @@ mod tests {
         );
         fs::write(&source, &ledger).expect("write ledger source");
         let preview = preview_file(&source).expect("preview ledger");
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
 
         let receipt = commit_preview(
             &mut database,
@@ -1207,7 +1207,7 @@ mod tests {
         );
         fs::write(&source, contents).expect("write history source");
         let preview = preview_file(&source).expect("preview history");
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
 
         let receipt = commit_preview(
             &mut database,
@@ -1235,7 +1235,7 @@ mod tests {
         );
         fs::write(&source, &content).expect("write history csv");
         let preview = preview_file(&source).expect("preview history csv");
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
 
         let receipt = commit_preview(
             &mut database,
@@ -1263,7 +1263,7 @@ mod tests {
         );
         fs::write(&source, content).expect("write history source");
         let preview = preview_file(&source).expect("preview history");
-        let mut database = Database::open_in_memory().expect("open database");
+        let mut database = SqliteRepositoryAdapter::open_in_memory().expect("open database");
 
         assert!(matches!(
             commit_preview(

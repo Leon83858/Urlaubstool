@@ -64,15 +64,16 @@ flowchart LR
   end
 
   subgraph Persistence["Persistenz"]
-    SqliteRepo["SQLite Repository<br/>crates/storage::Database"]
+    SqliteRepo["SQLite Repository Adapter<br/>crates/storage::SqliteRepositoryAdapter"]
+    SqliteDatabase["SQLite Database / Connection<br/>crates/storage::Database"]
     Sqlite[("SQLite-Datei")]
     ExportRecords["export_records<br/>PDF-Pfad, Zeit, optionaler Hash"]
     PdfStorage["PDF-Dateiadapter<br/>crates/storage::PdfFileStorage"]
     PdfFiles[("Lokale PDF-Dateien")]
     SchoolIcsParser["KMK-ICS-Parser<br/>crates/storage::SchoolHolidayIcsParser"]
-    SqliteRepo --> Sqlite
-    SqliteRepo --> ExportRecords
-    ExportRecords --> Sqlite
+    SqliteRepo --> SqliteDatabase
+    SqliteDatabase --> Sqlite
+    SqliteDatabase --> ExportRecords
     PdfStorage --> PdfFiles
     SchoolIcsParser --> Holidays
   end
@@ -102,11 +103,11 @@ Port-Aufrufe zur Laufzeit. `crates/api` ist die Use-Case-Fassade und greift
 Repository-Ports und fachlichen Services bereit; die API koordiniert diese
 Services mit den Ports. `RequestRepository` umfasst Anträge,
 Statusereignisse und Exportnachweise; es gibt kein separates
-History-Repository. `crates/storage::Database` implementiert die SQLite-Ports
-und liegt in der Infrastructure Layer. `src-tauri` kennt `Database` nur am
-Composition Root, um den Adapter zu öffnen und bereitzustellen; Commands
-führen kein SQL aus. Domain und Application hängen nicht von SQLite oder
-Tauri ab.
+History-Repository. `crates/storage::SqliteRepositoryAdapter` implementiert
+die SQLite-Ports in der Infrastructure Layer. Er führt SQL über `Database`
+aus, das Verbindung, Schema und Transaktionen kapselt. `src-tauri` öffnet und
+hält den Adapter am Composition Root; Commands führen kein SQL aus. Domain
+und Application hängen nicht von SQLite oder Tauri ab.
 
 Der `SchoolHolidayCalendarParser` ist ein Application-Port. Die konkrete
 KMK-ICS-Implementierung liegt in `crates/storage` neben den anderen
@@ -154,17 +155,19 @@ ein separates `HistoryRepository` existiert nicht und wird nicht benötigt.
 Repository: Er validiert und normalisiert KMK-ICS-Eingaben, bevor die API die
 Ferien über `CalendarRepository` persistiert.
 
-`crates/storage::Database` implementiert die SQLite-Ports;
+`crates/storage::SqliteRepositoryAdapter` implementiert die SQLite-Ports;
+`crates/storage::Database` kapselt darunter Verbindung, Schema, Migrationen
+und Transaktionen, implementiert aber selbst keine Repository-Ports.
 `crates/storage::PdfFileStorage` implementiert `PdfFileRepository` für das
 Dateisystem und `crates/storage::SchoolHolidayIcsParser` implementiert den
 Parser-Port. Repositoryfehler werden an der API-Grenze in einen API-Fehler
 übersetzt; die Storage-Fehlerart wird nicht durch die Use Cases geleakt.
-`src-tauri/src/main.rs` öffnet und hält `Database` als Adapter und übergibt
+`src-tauri/src/main.rs` öffnet und hält `SqliteRepositoryAdapter` und übergibt
 ihn an API-Use-Cases. Commands führen weder SQL noch CRUD-Repository-Operationen
 direkt aus. Für den Ablageort von Sicherheitskopien liest Tauri den
-Datenbankpfad über `Database::path()` für Backup- und Migrationssicherungen;
-das ist Dateisystem-Orchestrierung und keine Datenabfrage oder
-Persistenzoperation.
+Datenbankpfad über `SqliteRepositoryAdapter::path()` für Backup- und
+Migrationssicherungen; das ist Dateisystem-Orchestrierung und keine
+Datenabfrage oder Persistenzoperation.
 
 Zusammengehörige Änderungen verwenden SQLite-Transaktionen. Insbesondere
 werden Antrag, AZA-Daten, initiales Statusereignis und ein optionaler
@@ -371,9 +374,10 @@ dem erwarteten Batch ab; bei Abweichungen wird die Sicherung zurückgespielt und
 der Fehler gemeldet.
 
 Ein Legacy-Settings-Import überschreibt keine vorhandenen Einstellungen.
-`Database::apply_legacy_import` prüft das Vorhandensein des Settings-Datensatzes
-innerhalb derselben Transaktion und bricht den gesamten Batch bei einem
-Konflikt ab. Die Vorschau kennzeichnet diesen Konflikt vor dem Import.
+`SqliteRepositoryAdapter::apply_legacy_import` prüft das Vorhandensein des
+Settings-Datensatzes innerhalb derselben Transaktion und bricht den gesamten
+Batch bei einem Konflikt ab. Die Vorschau kennzeichnet diesen Konflikt vor
+dem Import.
 
 Die Verwendung des `UserSettings`-Anwendungsmodells beim Lesen einer alten
 Settings-Datei ist eine Datenmodell-Abhängigkeit der Migration und keine
@@ -432,15 +436,18 @@ Schreibvorgang.
 
 ## Abgleich mit GitDiagram
 
-Die externe GitDiagram-Generierung wurde nach Veröffentlichung dieses
-Architektur-Patches am 9. Dezember 2026 um 17:12 Uhr aktualisiert. Sie las
-37 Quelldateien und weist 27 Komponenten sowie 39 Verbindungen aus; für
-26 Verbindungen wird Evidenz angezeigt. Der Quellcode bleibt maßgeblich.
-Bekannte Unterschiede beziehungsweise Interpretationsgrenzen:
+Die zuletzt geprüfte externe GitDiagram-Generierung vom 9. Dezember 2026 um
+17:12 Uhr las 37 Quelldateien und wies 27 Komponenten sowie 39 Verbindungen
+aus; für 26 Verbindungen wurde Evidenz angezeigt. Der Quellcode bleibt
+maßgeblich. Diese Generierung bildet den jetzt eingeführten expliziten
+SQLite-Repository-Adapter noch nicht ab; GitDiagram wird extern und nicht
+automatisch bei lokalen Quellcodeänderungen aktualisiert. Nach Veröffentlichung
+ist eine neue Generierung zu prüfen. Bekannte Unterschiede beziehungsweise
+Interpretationsgrenzen:
 
 | GitDiagram-Aussage/Abdeckung | Tatsächlicher Quellcode | Einordnung |
 |---|---|---|
-| Die generierte Grafik enthält `Repository Ports`, SQLite und die konkreten Storage-Komponenten, verdichtet aber weiterhin einige konkrete Beziehungen. | API-Use-Cases greifen über Application-Ports zu; `Database` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports. | Das versionierte Mermaid-Diagramm zeigt Ports, Implementierungen und Composition-Root-Verbindungen getrennt. Es gibt kein separates History-Repository. |
+| Die generierte Grafik enthält `Repository Ports`, SQLite und die konkreten Storage-Komponenten, verdichtet aber weiterhin einige konkrete Beziehungen. | API-Use-Cases greifen über Application-Ports zu; `SqliteRepositoryAdapter` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports und delegiert SQL an `Database`. | Das versionierte Mermaid-Diagramm zeigt Adapter, Datenbankkomponente, Ports und Composition-Root-Verbindungen getrennt. Eine neue externe Generierung ist nach Veröffentlichung erforderlich; es gibt kein separates History-Repository. |
 | Der ICS-Knoten verweist jetzt auf `crates/storage/src/school_ics.rs`; ein eigener Parser-Port ist nicht als separates Diagramm-Element dargestellt. | Der Parser implementiert `SchoolHolidayCalendarParser` aus `crates/application/src/calendar.rs`. Feiertagsregeln bleiben in `crates/holidays`; die Domain wertet Kalenderfakten aus. | Die Zuordnung zur Infrastructure stimmt. Die versionierte Mermaid-Quelle macht den Parser-Port und dessen Implementierung explizit. |
 | PDF-Dateispeicher und SQLite sind als Komponenten sichtbar; die Metadatentabelle `export_records` ist nicht als eigene Komponente aufgeführt. | PDF-Bytes liegen im Dateisystem; `export_records` speichert Pfad, Zeit und optionalen Hash in SQLite. Der Renderer liegt in `crates/application`. | `docs/architecture.md` zeigt Dateiadapter, Repository-Port und Metadatentabelle separat. |
 | Die Backup-Verbindung ist dargestellt, aber nicht die Integritätsprüfungen und der Rollback-Ablauf. | Storage validiert Schema, SQLite- und Fremdschlüsselintegrität; Restore erstellt vorab eine Sicherheitskopie und stellt sie bei Fehlern wieder her. | Das versionierte Mermaid-Diagramm und diese Dokumentation enthalten die detaillierte Sicherungs- und Restore-Semantik. |

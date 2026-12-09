@@ -45,15 +45,16 @@ flowchart LR
   end
 
   subgraph Infrastructure["Infrastructure / Storage"]
-    SqliteRepository["SQLite Repository<br/>crates/storage::Database"]
+    SqliteRepository["SQLite Repository Adapter<br/>crates/storage::SqliteRepositoryAdapter"]
+    SqliteDatabase["SQLite Database / Connection<br/>crates/storage::Database"]
     SqliteFile[("SQLite-Datei")]
     ExportRecords["export_records<br/>PDF-Pfad, Zeit, optionaler Hash"]
     PdfFileStorage["PDF-Dateiadapter<br/>crates/storage::PdfFileStorage"]
     PdfFiles[("Lokale PDF-Dateien")]
     SchoolIcsParser["KMK-ICS Parser<br/>crates/storage::SchoolHolidayIcsParser"]
-    SqliteRepository --> SqliteFile
-    SqliteRepository --> ExportRecords
-    ExportRecords --> SqliteFile
+    SqliteRepository --> SqliteDatabase
+    SqliteDatabase --> SqliteFile
+    SqliteDatabase --> ExportRecords
     PdfFileStorage --> PdfFiles
     SchoolIcsParser --> Holidays
   end
@@ -84,11 +85,13 @@ Port-Aufrufe zur Laufzeit. `crates/api` ist die Use-Case-Fassade und greift
 Repository-Ports und fachlichen Services bereit; die API koordiniert diese
 Services mit den Ports. `RequestRepository` umfasst Anträge,
 Statusereignisse und Exportnachweise; es gibt kein separates
-History-Repository. Die konkrete SQLite-Implementierung liegt in `crates/storage`.
-Tauri öffnet und hält `Database` als Adapter und übergibt ihn an die API. Nur
-für die Ablage von Backup- und Migrationssicherungen liest Tauri den
-Datenbankpfad; CRUD und SQL laufen nicht in Commands. Domain und Application
-hängen nicht von SQLite oder Tauri ab.
+History-Repository. `SqliteRepositoryAdapter` in `crates/storage` implementiert
+die SQLite-Repository-Ports und führt die SQL-Zugriffe über `Database` aus,
+das die Verbindung, das Schema und Transaktionen kapselt. Tauri öffnet und hält
+den Adapter und übergibt ihn an die API. Nur für die Ablage von Backup- und
+Migrationssicherungen liest Tauri den Adapter-Datenbankpfad; CRUD und SQL
+laufen nicht in Commands. Domain und Application hängen nicht von SQLite oder
+Tauri ab.
 
 Der `SchoolHolidayCalendarParser` ist ein Application-Port. Die konkrete
 KMK-ICS-Implementierung liegt in `crates/storage` neben den anderen
