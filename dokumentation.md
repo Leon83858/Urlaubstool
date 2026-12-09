@@ -514,32 +514,27 @@ Schreibvorgang.
 
 ## Abgleich mit GitDiagram
 
-Die zuletzt geprüfte externe GitDiagram-Generierung wurde nach dem Push vom
-9. Dezember 2026 um 17:49 Uhr erstellt. Sie las 37 Quelldateien und weist 27
-Komponenten sowie 35 Verbindungen aus; für 21 Verbindungen wird Evidenz
-angezeigt. Der Quellcode bleibt maßgeblich. Die damalige Grafik führt `Repository ports` und
-`SQLite database` weiterhin als getrennte Knoten, zeigt aber keinen eigenen
-`SqliteRepositoryAdapter` und ordnet die Implementierung nur allgemein
-`storage` zu. GitDiagram aktualisiert sich nicht automatisch bei lokalen
-Quellcodeänderungen; bekannte Unterschiede beziehungsweise
-Interpretationsgrenzen:
+Nach dem Push von `9bc2f27` wurde GitDiagram am 9. Dezember 2026 um 18:07 Uhr
+neu generiert. Die Ansicht meldet 37 gelesene Quelldateien, 23 Komponenten und
+30 Verbindungen; für 18 Verbindungen wird Evidenz angezeigt. Der Quellcode
+bleibt maßgeblich. Die aktuelle automatische Grafik ist eine verkürzte
+Interpretation, keine vollständige Abbildung aller Workspace-Crates:
 
 | GitDiagram-Aussage/Abdeckung | Tatsächlicher Quellcode | Einordnung |
 |---|---|---|
-| Die generierte Grafik enthält `Repository ports` und `SQLite database`, stellt aber weder den expliziten Adapter noch dessen Delegation zur Datenbank dar; die Port-Implementierung ist nur allgemein `storage` zugeordnet. | API-Use-Cases greifen über Application-Ports zu; `SqliteRepositoryAdapter` implementiert Request-, Settings-, Calendar-, Backup- und Migration-Ports und delegiert SQL an `Database`. | Das versionierte Mermaid-Diagramm zeigt Adapter, Datenbankkomponente, Ports und Composition-Root-Verbindungen getrennt. Es gibt kein separates History-Repository. |
-| Der ICS-Knoten verweist jetzt auf `crates/storage/src/school_ics.rs`; ein eigener Parser-Port ist nicht als separates Diagramm-Element dargestellt. | Der Parser implementiert `SchoolHolidayCalendarParser` aus `crates/application/src/calendar.rs`. Feiertagsregeln bleiben in `crates/holidays`; die Domain wertet Kalenderfakten aus. | Die Zuordnung zur Infrastructure stimmt. Die versionierte Mermaid-Quelle macht den Parser-Port und dessen Implementierung explizit. |
-| PDF-Dateispeicher und SQLite sind als Komponenten sichtbar; die Metadatentabelle `export_records` ist nicht als eigene Komponente aufgeführt. | PDF-Bytes liegen im Dateisystem; `export_records` speichert Pfad, Zeit und optionalen Hash in SQLite. Der Renderer liegt in `crates/application`. | `docs/architecture.md` zeigt Dateiadapter, Repository-Port und Metadatentabelle separat. |
-| Die Backup-Verbindung ist dargestellt, aber nicht die Integritätsprüfungen und der Rollback-Ablauf. | Storage validiert Schema, SQLite- und Fremdschlüsselintegrität; Restore erstellt vorab eine Sicherheitskopie und stellt sie bei Fehlern wieder her. | Das versionierte Mermaid-Diagramm und diese Dokumentation enthalten die detaillierte Sicherungs- und Restore-Semantik. |
-| Die Grafik stellt Frontend-History und Rust-Statusregeln dar, differenziert den Browsermodus aber nicht als eigenen Datenfluss. | Desktop-Statuswechsel gehen über den Tauri-Command zum Rust-Use-Case; die Browser-Vorschau kann Status nicht ändern. | UI-Aktionsfilter sind keine Vertrauensgrenze; Domain und Storage validieren Übergänge. |
+| `Repository ports` und `Local SQLite database` erscheinen, aber `SqliteRepositoryAdapter` und dessen Delegation an `Database` fehlen. | `SqliteRepositoryAdapter` implementiert die Application-Ports; `Database` kapselt SQLite-Verbindung, Schema und Transaktionen. | Das Mermaid-Diagramm in `docs/architecture.md` zeigt Adapter, Ports, Datenbank und Composition Root getrennt. Ein eigenes History-Repository gibt es nicht. |
+| Die Migration wird als `crates/application/src/migration.rs` dargestellt; `crates/migration` erscheint nicht als eigene Komponente. | `application/src/migration.rs` definiert Importmodelle und den Repository-Port; `crates/migration` enthält Datei-Parsing, Vorschau, Quellensicherung und Import-Commit. | Das versionierte Mermaid-Diagramm trennt beide Verantwortlichkeiten. |
+| Ein eigener PDF-Dateiadapter und die Tabelle `export_records` sind nicht als Komponenten dargestellt. | PDF-Bytes liegen im Dateisystem; `export_records` speichert Pfad, Zeit und optionalen Hash in SQLite. | Das Mermaid-Diagramm zeigt PDF-Dateiadapter, Port und SQLite-Metadaten getrennt. |
+| Der ICS-Import erscheint, aber `SchoolHolidayCalendarParser` als Port fehlt. | `SchoolHolidayIcsParser` in Storage implementiert den Application-Port; Feiertagsregeln liegen in `crates/holidays`. | Das Mermaid-Diagramm zeigt Parser, Port und Feiertagsregeln getrennt. |
+| Backup-Verbindungen zeigen nicht die vollständigen Integritätsprüfungen und den Rollback-Ablauf. | Storage validiert Schema-, SQLite- und Fremdschlüsselintegrität; Restore erstellt vorab eine Sicherheitskopie und stellt sie bei Fehlern wieder her. | Die versionierte Dokumentation beschreibt diese Sicherungs- und Restore-Semantik. |
+| Die Browser-Vorschau und die vom Backend gelieferte Request-History sind nicht als getrennte Datenflüsse dargestellt. | Desktop-Statuswechsel laufen über Tauri und API; Browsermodus und History-Darstellung sind keine persistente Backend-Umgehung. | Das Mermaid-Diagramm zeigt Browser-Vorschau und Request Records getrennt. |
 
 `docs/architecture.md` enthält die versionierte Mermaid-Quelle für die
-Architekturübersicht. Die oben beschriebene externe GitDiagram-Generierung ist
-ein Snapshot und enthält die aktuellen lokalen Änderungen noch nicht.
-GitDiagram speichert seine Darstellung extern und aktualisiert sie nicht
-automatisch bei lokalen Quellcodeänderungen oder einem Git-Push. Nach
-Veröffentlichung dieser Änderungen muss die externe Ansicht erneut generiert
-und geprüft werden. Die automatisch erzeugte Darstellung ist ergänzend; sie
-ersetzt weder die versionierte Mermaid-Quelle noch diese Ist-Dokumentation.
+Architekturübersicht. Die externe Darstellung wurde nach dem genannten Push
+neu erstellt, synchronisiert sich aber nicht automatisch mit der Mermaid-Quelle
+und bleibt in den oben aufgeführten Punkten unvollständig. Sie ist ergänzend
+und ersetzt weder das versionierte Diagramm noch diese Ist-Dokumentation; nach
+künftigen Architekturänderungen muss sie erneut generiert und geprüft werden.
 
 ## Testabdeckung und Qualitätssicherung
 
